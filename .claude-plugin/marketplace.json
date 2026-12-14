@@ -1,0 +1,20 @@
+{
+  "name": "prompt-library",
+  "owner": {
+    "name": "prompt-library maintainers"
+  },
+  "metadata": {
+    "description": "Prompts and Claude Code skills for understanding and documenting existing software systems.",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "system-knowledge-base",
+      "source": "./plugins/system-knowledge-base",
+      "description": "Code-first functional knowledge base of an existing application estate (many repositories plus SOPs, wiki and Jira) for product owners and SMEs, built by a swarm of sub-agents and published as one professional offline HTML document.",
+      "version": "1.0.0",
+      "category": "documentation",
+      "keywords": ["knowledge-base", "reverse-engineering", "documentation", "product-owner", "legacy", "multi-repo", "swarm"]
+    }
+  ]
+}

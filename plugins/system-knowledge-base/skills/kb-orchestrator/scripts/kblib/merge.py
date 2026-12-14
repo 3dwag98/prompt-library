@@ -1,0 +1,629 @@
+"""Phase 7 - merge, reconcile and register open questions.
+
+Builds kb/kb.json from three layers, lowest to highest precedence:
+  1. deterministic baseline from scan facts, stitch links, doc index, Jira
+     and git trace (verification = "scan");
+  2. analyst outputs from every swarm phase (verification = "agent");
+  3. verifier verdicts (verification = "verified" / corrected / refuted).
+Then statuses are recomputed from evidence, document claims are reconciled
+onto the entities they talk about, and the open-questions register is
+generated from everything that is unconfirmed, conflicting or one-sided."""
+
+import glob
+import json
+import os
+import re
+from collections import Counter, defaultdict
+
+from .common import (
+    COLLECTIONS, STATUSES, canonical_key, make_id, norm_path, now_iso, read_json, read_jsonl, short_hash, write_json,
+)
+from .scanner import load_facts
+from .schema import CODE_EVIDENCE, DOC_EVIDENCE, PHASES, validate_output
+
+PHASE_RANK = {"scan": 0, "census": 1, "code": 2, "integration": 3, "docs": 4, "jira": 4, "capability": 5, "process": 6, "verify": 7}
+EVIDENCE_LIST_FIELDS = {"evidence"}
+UNION_LIST_FIELDS = {"tags", "systems", "actors", "roles", "consumers", "producers", "aliases", "synonyms", "code_identifiers", "users", "tech_stack"}
+
+
+def _ev_from_fact(f, kind=None):
+    t = kind or ("config" if f["lang"] in ("yaml", "properties", "json", "dotenv", "xml") else ("sql" if f["lang"] == "sql" else "code"))
+    if f["category"] == "contract_op":
+        t = "contract"
+    return {"type": t, "repo": f["repo"], "path": f["path"], "lines": [f["line"], max(f["line"], f.get("end_line") or f["line"])],
+            "fact": f["id"], "note": f.get("rule")}
+
+
+class KB(object):
+    def __init__(self):
+        self.c = {k: {} for k in COLLECTIONS}
+        self.field_rank = defaultdict(dict)  # (coll,id) -> field -> rank
+        self.log = Counter()
+        self.question_keys = {}
+
+    def upsert(self, coll, item, rank, source):
+        key = item.get("key")
+        if not key:
+            return None
+        eid = item.get("id") if coll in ("documents", "jira") and item.get("id") else make_id(coll, key)
+        cur = self.c[coll].get(eid)
+        if cur is None:
+            cur = {"id": eid, "key": canonical_key(coll, key) if coll not in ("documents", "jira", "questions", "anomalies", "doc_claims") else key,
+                   "sources": [], "evidence": [], "verification": "scan" if rank == 0 else "agent"}
+            self.c[coll][eid] = cur
+            self.log["created:" + coll] += 1
+        fr = self.field_rank[(coll, eid)]
+        for k, v in item.items():
+            if k in ("id", "key", "sources") or v in (None, "", [], {}):
+                continue
+            if k in EVIDENCE_LIST_FIELDS:
+                seen = {json.dumps(e, sort_keys=True) for e in cur.get(k, [])}
+                for e in v if isinstance(v, list) else []:
+                    sig = json.dumps(e, sort_keys=True)
+                    if sig not in seen:
+                        cur.setdefault(k, []).append(e)
+                        seen.add(sig)
+                continue
+            if k == "refs" and isinstance(v, dict):
+                r = cur.setdefault("refs", {})
+                for rc, vals in v.items():
+                    vals = vals if isinstance(vals, list) else [vals]
+                    lst = r.setdefault(rc, [])
+                    for x in vals:
+                        if x not in lst:
+                            lst.append(x)
+                continue
+            if k in UNION_LIST_FIELDS and isinstance(v, list):
+                lst = cur.setdefault(k, [])
+                for x in v:
+                    if x not in lst:
+                        lst.append(x)
+                continue
+            if k == "status":
+                cur.setdefault("_statuses", []).append((rank, v))
+                continue
+            if k == "open_question":
+                cur.setdefault("_open_questions", []).append(v)
+                continue
+            prev = fr.get(k, -1)
+            if rank >= prev or k not in cur:
+                cur[k] = v
+                fr[k] = rank
+        if source and source not in cur["sources"]:
+            cur["sources"].append(source)
+        if rank > 0 and cur.get("verification") == "scan":
+            cur["verification"] = "agent"
+        return cur
+
+
+# --------------------------------------------------------------------------
+# Baseline
+# --------------------------------------------------------------------------
+
+
+def baseline(ws, kb):
+    cfg = ws.config()
+    census = {c["name"]: c for c in (read_json(ws.p("census", "census.json"), {}) or {}).get("repos", [])}
+    for r in ws.repos():
+        prof = read_json(ws.p("census", "repos", r["name"] + ".json"), {}) or {}
+        kb.upsert("systems", {
+            "key": r["name"], "name": r.get("display_name") or r["name"], "role": r.get("role", "unknown"), "kind": prof.get("inferred_type"),
+            "repo": r["name"], "tech_stack": prof.get("frameworks", [])[:25], "code_available": True,
+            "description": r.get("notes") or "", "languages": [l["lang"] for l in prof.get("languages", [])[:6]],
+            "loc": (prof.get("totals") or {}).get("loc"), "files": (prof.get("totals") or {}).get("files"),
+            "commit": (prof.get("git") or {}).get("commit"), "remote": (prof.get("git") or {}).get("remote"),
+            "status": "CONFIRMED",
+            "evidence": [{"type": "code", "repo": r["name"], "path": m["path"], "lines": [1, 1], "note": "build manifest"} for m in prof.get("manifests", [])[:3]],
+        }, 0, "census")
+    for ext in cfg.get("external_systems", []) or []:
+        kb.upsert("systems", {"key": ext["name"], "name": ext.get("display_name", ext["name"]), "role": ext.get("role", "external"),
+                              "kind": ext.get("kind", "external"), "description": ext.get("notes", ""), "code_available": False,
+                              "status": "DOC_ONLY", "evidence": [{"type": "doc", "doc": "kb.config.json", "note": "declared by requester"}]}, 0, "config")
+    facts = load_facts(ws)
+    for f in facts:
+        d = f["data"]
+        cat = f["category"]
+        ev = [_ev_from_fact(f)]
+        if cat == "endpoint" and d.get("path") is not None:
+            meth = (d.get("method") or "ANY").upper()
+            kb.upsert("apis", {"key": "%s %s %s" % (f["repo"], meth, d.get("path") or "/"), "name": "%s %s" % (meth, d.get("path") or "/"),
+                               "system": f["repo"], "method": meth, "path": d.get("path"), "handler": d.get("handler"), "framework": d.get("framework"),
+                               "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "contract_op" and d.get("path") and d.get("method") not in (None, "channel"):
+            meth = (d.get("method") or "ANY").upper()
+            kb.upsert("apis", {"key": "%s %s %s" % (f["repo"], meth, d["path"]), "name": "%s %s" % (meth, d["path"]), "system": f["repo"],
+                               "method": meth, "path": d["path"], "operation": d.get("name"), "contract": d.get("kind"),
+                               "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "ui_route" and d.get("path"):
+            kb.upsert("screens", {"key": "%s %s" % (f["repo"], d["path"] if d["path"].startswith("/") else "/" + d["path"]),
+                                  "name": d.get("title") or d.get("component") or d.get("name") or d["path"], "system": f["repo"], "route": d["path"],
+                                  "component": d.get("component"), "framework": d.get("framework"), "roles": d.get("roles") or [],
+                                  "guard": d.get("guard"), "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "job":
+            name = d.get("name") or d.get("handler") or d.get("schedule") or f["path"].rsplit("/", 1)[-1]
+            kb.upsert("jobs", {"key": "%s %s" % (f["repo"], name), "name": name, "system": f["repo"], "schedule": d.get("schedule"),
+                               "scheduler": d.get("scheduler"), "handler": d.get("handler"), "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat in ("data_entity", "data_table"):
+            table = d.get("table")
+            name = d.get("name") or table
+            fields = d.get("fields") or d.get("columns") or []
+            kb.upsert("entities", {"key": "%s %s" % (f["repo"], (table or name)), "name": name, "system": f["repo"], "table": table,
+                                   "orm": d.get("orm") or d.get("source") or ("DDL" if cat == "data_table" else None), "fields": fields,
+                                   "references": d.get("references"), "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "status_enum":
+            kb.upsert("state_machines", {"key": "%s %s" % (f["repo"], d["name"]), "name": d["name"], "entity": d["name"], "system": f["repo"],
+                                         "states": d.get("values", []), "transitions": [], "status": "CONFIRMED", "evidence": ev,
+                                         "note": "States enumerated in code; transitions must be traced by analysts."}, 0, "scan")
+        elif cat == "security" and d.get("kind") in ("role-check", "role-name", "route-rule") and d.get("value"):
+            for role in re.split(r"\s*,\s*", d["value"]):
+                role = role.strip().strip("'\"")
+                if not role or len(role) > 60 or not re.match(r"^[A-Za-z][\w:.\- ]*$", role) or role.lower() in ("authenticated", "permitall", "anonymous", "denyall"):
+                    continue
+                role = re.sub(r"^(hasRole|hasAnyRole|hasAuthority|hasAnyAuthority)\(", "", role).rstrip(")")
+                kb.upsert("roles", {"key": role, "name": role, "source": "code", "status": "CONFIRMED", "evidence": ev,
+                                    "systems": [f["repo"]]}, 0, "scan")
+        elif cat in ("report_export", "notification"):
+            nm = d.get("name") or d.get("subject") or d.get("class") or f["path"].rsplit("/", 1)[-1]
+            kb.upsert("reports", {"key": "%s %s %s" % (f["repo"], cat, nm), "name": nm, "system": f["repo"],
+                                  "kind": "notification" if cat == "notification" else "report/export",
+                                  "format": d.get("format") or d.get("channel"), "mechanism": d.get("library") or d.get("mechanism"),
+                                  "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "feature_flag":
+            kb.upsert("configs", {"key": "%s flag %s" % (f["repo"], d["name"]), "name": d["name"], "system": f["repo"], "kind": "feature-flag",
+                                  "value": d.get("value"), "business_relevant": True, "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat == "deploy_unit" and d.get("name"):
+            kb.upsert("components", {"key": "%s %s" % (f["repo"], d["name"]), "name": d["name"], "system": f["repo"], "kind": d.get("kind"),
+                                     "image": d.get("image"), "schedule": d.get("schedule"), "depends_on": d.get("depends_on"),
+                                     "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+    stitch = read_json(ws.p("stitch", "links.json"), {}) or {}
+    fact_by_id = {f["id"]: f for f in facts}
+
+    def evs(refs):
+        out = []
+        for r in refs or []:
+            f = fact_by_id.get(r["fact"])
+            if f:
+                out.append(_ev_from_fact(f))
+        return out
+
+    for ext in stitch.get("external_systems", []):
+        kb.upsert("systems", {"key": "ext:" + ext["name"], "name": ext["name"], "role": "external", "kind": "external-system",
+                              "hosts": ext.get("hosts"), "code_available": False, "status": "CONFIRMED",
+                              "description": "Referenced from code/config of: %s" % ", ".join(sorted(ext.get("from_systems", {}))),
+                              "evidence": evs(ext.get("evidence"))[:10]}, 0, "stitch")
+    for ch in stitch.get("channels", []):
+        kb.upsert("channels", {"key": "%s:%s" % (ch["broker"], ch["channel"]), "name": ch["channel"], "broker": ch["broker"],
+                               "producers": ch.get("producer_systems", []), "consumers": ch.get("consumer_systems", []),
+                               "status": "CONFIRMED", "evidence": (evs(ch.get("producers")) + evs(ch.get("consumers")))[:12]}, 0, "stitch")
+    for l in stitch.get("links", []):
+        frm = l.get("from_system") or "unknown-producer"
+        to = l.get("to_system") or ("unknown-consumer" if l["kind"] == "message" else "unresolved-target")
+        label = l.get("channel") or l.get("table") or l.get("database") or ("%s %s" % (l.get("method", ""), l.get("path", ""))).strip() or l["kind"]
+        key = "%s->%s:%s:%s" % (frm, to, l["kind"], label)
+        status = "CONFIRMED" if l["confidence"] == "high" and l.get("to_facts") and l.get("from_facts") else ("INFERRED" if l.get("from_facts") or l.get("to_facts") else "UNRESOLVED")
+        kb.upsert("integrations", {
+            "key": key, "name": "%s \u2192 %s: %s" % (frm.replace("ext:", ""), to.replace("ext:", ""), label), "from": frm, "to": to, "kind": l["kind"], "channel": l.get("channel"),
+            "broker": l.get("broker"), "method": l.get("method"), "path": l.get("path"), "match": l["match"], "confidence": l["confidence"],
+            "table": l.get("table"), "database": l.get("database"), "file": l.get("file") or l.get("location"),
+            "via_system": l.get("via_system"), "status": status, "evidence": evs(l.get("from_facts")) + evs(l.get("to_facts")) + evs(l.get("via_facts")),
+            "reasoning": "Matched by %s (%s confidence) during cross-repository stitching." % (l["match"], l["confidence"]) if status == "INFERRED" else None,
+            "candidates": l.get("candidates"), "stitch_link": l["id"],
+        }, 0, "stitch")
+    docs = (read_json(ws.p("docs", "index.json"), {}) or {}).get("documents", [])
+    for d in docs:
+        kb.upsert("documents", {"id": d["id"], "key": d["id"], "name": d["title"], "type": d.get("type"), "authority": d.get("authority"),
+                                "format": d.get("format"), "parse_status": d.get("parse_status"), "path": d.get("path"),
+                                "sections": len(d.get("sections", [])), "chars": d.get("chars"), "source_kind": d.get("source_kind"),
+                                "repo": d.get("repo"), "url": d.get("url"), "owner": d.get("owner"), "version": d.get("version")}, 0, "ingest")
+    jira = (read_json(ws.p("jira", "issues.json"), {}) or {}).get("issues", [])
+    trace = (read_json(ws.p("git", "trace.json"), {}) or {}).get("issue_keys", {})
+    for it in jira:
+        tr = trace.get(it["key"], {})
+        kb.upsert("jira", {"id": it["key"], "key": it["key"], "name": it.get("summary"), "type": it.get("type"), "status_text": it.get("status"),
+                           "epic": it.get("epic"), "epic_summary": it.get("epic_summary"), "labels": it.get("labels"), "components": it.get("components"),
+                           "fix_versions": it.get("fix_versions"), "created": it.get("created"), "resolved": it.get("resolved"),
+                           "code_repos": sorted(tr.get("repos", {})), "code_dirs": tr.get("dirs", [])[:10], "commits": tr.get("commits", 0)}, 0, "ingest")
+    return facts
+
+
+# --------------------------------------------------------------------------
+# Analyst outputs
+# --------------------------------------------------------------------------
+
+
+def overlay(ws, kb, facts):
+    rejected = set()
+    corrected = {}
+    invalid = []
+    narratives = {}
+    verdicts = []
+    for phase in PHASES:
+        for path in sorted(glob.glob(str(ws.p("raw", phase, "*.json")))):
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+            except ValueError:
+                invalid.append({"file": path, "errors": ["invalid JSON"]})
+                continue
+            errs, _ = validate_output(data, phase)
+            if errs:
+                invalid.append({"file": path, "errors": errs[:10]})
+                # keep valid entities from a partially invalid file: drop only offending collections
+            rank = PHASE_RANK.get(phase, 2)
+            src = data.get("packet") or os.path.basename(path)
+            for coll, items in (data.get("entities") or {}).items():
+                if coll not in COLLECTIONS or not isinstance(items, list):
+                    continue
+                for it in items:
+                    if not isinstance(it, dict) or not it.get("key"):
+                        continue
+                    if coll == "documents" and it.get("key") in kb.c["documents"]:
+                        it = dict(it, id=it["key"])
+                    if coll == "jira":
+                        it = dict(it, id=it["key"])
+                    kb.upsert(coll, it, rank, src)
+            for fv in data.get("fact_verdicts", []) or []:
+                if fv.get("verdict") == "rejected":
+                    rejected.add(fv.get("fact"))
+                elif fv.get("verdict") == "corrected":
+                    corrected[fv.get("fact")] = fv.get("note") or fv.get("reason")
+            if phase == "verify":
+                verdicts.extend(data.get("verdicts", []) or [])
+            if phase == "narrative" and isinstance(data.get("narrative"), dict):
+                for k, v in data["narrative"].items():
+                    if isinstance(v, dict):
+                        narratives.setdefault(k, {}).update(v)
+                    elif isinstance(v, list):
+                        cur = narratives.setdefault(k, [])
+                        cur.extend(x for x in v if x not in cur)
+                    elif v:
+                        narratives[k] = v
+    # drop scan-only entities whose only evidence was rejected by an analyst
+    dropped = []
+    for coll, items in kb.c.items():
+        for eid in list(items):
+            e = items[eid]
+            if e.get("verification") != "scan":
+                continue
+            fids = [x.get("fact") for x in e.get("evidence", []) if x.get("fact")]
+            if fids and all(f in rejected for f in fids):
+                dropped.append({"collection": coll, "id": eid, "key": e["key"]})
+                del items[eid]
+    # verifier verdicts
+    applied = Counter()
+    index = {}
+    for coll, items in kb.c.items():
+        for eid in items:
+            index[eid] = coll
+    for v in verdicts:
+        eid = v.get("id")
+        coll = v.get("collection") or index.get(eid)
+        e = kb.c.get(coll, {}).get(eid) if coll else None
+        if not e:
+            applied["unknown-id"] += 1
+            continue
+        verdict = v.get("verdict")
+        e.setdefault("verification_notes", []).append({"verdict": verdict, "notes": v.get("notes"), "by": v.get("packet")})
+        if verdict in ("verified", "corrected"):
+            e["verification"] = "verified"
+            for k, val in (v.get("corrections") or {}).items():
+                if k not in ("id", "key"):
+                    e[k] = val
+            for ev in v.get("evidence", []) or []:
+                e.setdefault("evidence", []).append(ev)
+        elif verdict == "refuted":
+            e["verification"] = "refuted"
+            e.setdefault("_statuses", []).append((PHASE_RANK["verify"], "UNRESOLVED"))
+            e.setdefault("_open_questions", []).append("Verifier refuted this statement: %s" % (v.get("notes") or ""))
+        elif verdict == "insufficient":
+            e["verification"] = "insufficient-evidence"
+            e.setdefault("_statuses", []).append((PHASE_RANK["verify"], "INFERRED" if any(x.get("type") in CODE_EVIDENCE for x in e.get("evidence", [])) else "UNRESOLVED"))
+            if not e.get("reasoning"):
+                e["reasoning"] = "Verifier: %s" % (v.get("notes") or "evidence does not fully support the statement")
+        applied[verdict] += 1
+    return {"rejected_facts": len(rejected), "corrected_facts": len(corrected), "dropped_candidates": dropped[:500],
+            "invalid_outputs": invalid, "verdicts": dict(applied)}, narratives
+
+
+# --------------------------------------------------------------------------
+# Reconciliation
+# --------------------------------------------------------------------------
+
+
+def _resolve_ref(kb, coll, ref):
+    if ref is None:
+        return None
+    r = str(ref)
+    if coll in kb.c and r in kb.c[coll]:
+        return r
+    eid = make_id(coll, r)
+    if coll in kb.c and eid in kb.c[coll]:
+        return eid
+    return None
+
+
+def reconcile_claims(kb):
+    """Attach document claims to the entities they talk about."""
+    stats = Counter()
+    for cid, cl in kb.c["doc_claims"].items():
+        st = None
+        for rank, s in sorted(cl.get("_statuses", []), key=lambda x: x[0]):
+            st = s
+        doc_ev = {"type": "doc", "doc": cl.get("doc"), "section": cl.get("section"), "claim": cid, "quote": (cl.get("quote") or cl.get("statement") or "")[:200]}
+        for coll, keys in (cl.get("refs") or {}).items():
+            if coll not in kb.c:
+                continue
+            for k in keys if isinstance(keys, list) else [keys]:
+                eid = _resolve_ref(kb, coll, k)
+                if not eid:
+                    stats["unresolved-link"] += 1
+                    continue
+                e = kb.c[coll][eid]
+                if st == "CORROBORATED":
+                    if doc_ev not in e.setdefault("evidence", []):
+                        e["evidence"].append(doc_ev)
+                    stats["corroborated"] += 1
+                elif st == "CONFLICT":
+                    e.setdefault("conflicts", []).append({"claim": cid, "doc": cl.get("doc"), "detail": cl.get("conflict") or cl.get("statement")})
+                    stats["conflict"] += 1
+                e.setdefault("doc_claims", []).append(cid)
+    return dict(stats)
+
+
+def compute_status(e, coll):
+    kinds = {x.get("type") for x in e.get("evidence", []) if isinstance(x, dict)}
+    if coll == "processes":
+        for s in e.get("steps", []) or []:
+            kinds |= {x.get("type") for x in s.get("evidence", []) if isinstance(x, dict)}
+    ordered = sorted(e.get("_statuses", []), key=lambda x: x[0])
+    agent = [s for r, s in ordered if r > 0]
+    scan = [s for r, s in ordered if r == 0]
+    has_code = bool(kinds & CODE_EVIDENCE)
+    has_doc = bool(kinds & DOC_EVIDENCE)
+    if e.get("conflicts") or "CONFLICT" in agent:
+        return "CONFLICT"
+    latest = agent[-1] if agent else None  # the most informed (highest phase) analyst wins
+    if latest == "UNRESOLVED":
+        return "UNRESOLVED"
+    if latest == "INFERRED":
+        return "INFERRED" if has_code else ("DOC_ONLY" if has_doc else "INFERRED")
+    if has_code:
+        return "CORROBORATED" if has_doc else "CONFIRMED"
+    if has_doc:
+        return "DOC_ONLY"
+    if latest in STATUSES:
+        return latest
+    return scan[-1] if scan and scan[-1] in STATUSES else "UNRESOLVED"
+
+
+SINGULAR = {"processes": "process", "capabilities": "capability", "entities": "entity", "glossary": "glossary term", "doc_claims": "document claim",
+            "anomalies": "anomaly", "state_machines": "state machine", "apis": "API", "jira": "Jira issue"}
+
+
+def singular(coll):
+    return SINGULAR.get(coll, coll[:-1] if coll.endswith("s") else coll)
+
+
+QUESTION_OWNER = {"business": "Product Owner / SME", "technical": "Tech Lead", "external": "Integration owner", "ops": "Operations"}
+
+
+def generate_questions(ws, kb, coverage):
+    qs = []
+
+    def q(key, question, about, why, priority, owner, evidence=None, detail=None):
+        qs.append({"key": key, "question": question, "about": about, "why": why, "priority": priority, "owner": owner,
+                   "evidence": evidence or [], "detail": detail, "origin": "generated"})
+
+    # a document claim that conflicts with a linked entity is asked once, on the entity
+    claims_on_entities = {c.get("claim") for items in kb.c.values() for e in items.values() for c in (e.get("conflicts") or [])}
+    seen_doc_quotes = set()
+
+    def doc_sig(e):
+        for x in e.get("evidence", []):
+            if isinstance(x, dict) and x.get("type") == "doc":
+                return (x.get("doc"), x.get("section"), (x.get("quote") or "")[:80])
+        return None
+
+    for coll, items in kb.c.items():
+        if coll in ("questions", "documents", "jira", "anomalies"):
+            continue
+        for eid, e in items.items():
+            label = e.get("name") or e.get("statement") or e.get("key")
+            if coll == "doc_claims" and eid in claims_on_entities:
+                continue
+            if e.get("status") == "DOC_ONLY":
+                sig = doc_sig(e)
+                if sig and sig in seen_doc_quotes:
+                    continue
+                if sig:
+                    seen_doc_quotes.add(sig)
+            for oq in e.get("_open_questions", []):
+                q("%s:%s:%s" % (coll, eid, short_hash(oq, 6)), oq, [eid], "analyst-raised", "medium",
+                  "Product Owner / SME" if coll in ("processes", "rules", "capabilities", "screens", "roles") else "Tech Lead", e.get("evidence", [])[:3])
+            st = e.get("status")
+            if st == "CONFLICT":
+                detail = "; ".join(str(c.get("detail"))[:200] for c in e.get("conflicts", [])[:3]) or e.get("conflict")
+                q("conflict:%s" % eid, "Documents and code disagree about %s '%s'. Which behaviour is intended?" % (singular(coll), label), [eid], "conflict", "high",
+                  "Product Owner / SME", e.get("evidence", [])[:4], detail)
+            elif st == "DOC_ONLY" and coll not in ("glossary",):
+                q("doconly:%s" % eid, "'%s' is described in documents but was not found in the code that was provided. Is it implemented elsewhere, manual, or obsolete?" % label,
+                  [eid], "doc-only", "high" if coll in ("processes", "rules", "integrations") else "medium", "Product Owner / SME", e.get("evidence", [])[:3])
+            elif st == "UNRESOLVED" and coll in ("integrations", "processes", "rules", "jobs", "apis", "screens"):
+                q("unresolved:%s" % eid, "%s '%s' could not be determined from code alone. What is the actual behaviour / target?" % (singular(coll).capitalize(), label),
+                  [eid], "unresolved", "medium", "Tech Lead", e.get("evidence", [])[:3], e.get("reasoning"))
+            elif st == "INFERRED" and coll in ("processes", "rules", "capabilities"):
+                q("inferred:%s" % eid, "Please confirm the inferred %s '%s'." % (singular(coll), label), [eid], "inferred", "low", "Product Owner / SME",
+                  e.get("evidence", [])[:3], e.get("reasoning"))
+    stitch = read_json(ws.p("stitch", "links.json"), {}) or {}
+    ext = stitch.get("external_systems", [])
+    for x in ext:
+        eid = make_id("systems", "ext:" + x["name"])
+        q("external:%s" % x["name"], "External system '%s' is called/referenced by %s but its code is not in scope. What is it, who owns it, and what contract/SLA applies?" % (
+            x["name"], ", ".join(sorted(x.get("from_systems", {})))), [eid], "external", "medium", "Integration owner")
+    by_sys = defaultdict(int)
+    for u in stitch.get("unconsumed_endpoints", []):
+        by_sys[u["repo"]] += 1
+    for sysname, n in by_sys.items():
+        if n:
+            q("unconsumed:%s" % sysname, "%d endpoint(s) of '%s' have no caller in the provided repositories. Which upstream systems or users call them (or are they unused)?" % (n, sysname),
+              [make_id("systems", sysname)], "gap", "medium", "Tech Lead")
+    for l in stitch.get("links", []):
+        if l["match"] == "ambiguous":
+            q("ambiguous:%s" % l["id"], "A call from '%s' to %s %s matches endpoints in several systems (%s). Which one is the real target?" % (
+                l["from_system"], l.get("method"), l.get("path"), ", ".join(l.get("candidates", []))), [], "ambiguity", "medium", "Tech Lead")
+    for pkt_phase, pk in (ws.state().get("phases") or {}).items():
+        for pid, p in (pk.get("packets") or {}).items():
+            if p.get("status") in ("failed",) and p.get("attempts", 0) >= 2:
+                q("coverage:%s" % pid, "Analysis packet %s (%s) could not be completed; its scope is not covered by this document." % (pid, p.get("title")), [],
+                  "coverage-gap", "high", "KB maintainer")
+    # merge with analyst-raised questions
+    prev = read_json(ws.p("kb", "question_ids.json"), {}) or {}
+    nxt = 1 + max([int(v.split("-")[1]) for v in prev.values()] or [0])
+    existing = {}
+    for e in kb.c["questions"].values():
+        if not e.get("about"):
+            e["about"] = [i for ids in (e.get("links") or {}).values() for i in ids]
+        e.setdefault("origin", "analyst")
+        existing[e["key"]] = e
+    for g in qs:
+        if g["key"] in existing:
+            continue
+        existing[g["key"]] = g
+    out = {}
+    order = {"high": 0, "medium": 1, "low": 2}
+    for k in sorted(existing, key=lambda k: (order.get(existing[k].get("priority", "medium"), 1), k)):
+        e = dict(existing[k])
+        qid = prev.get(k)
+        if not qid:
+            qid = "Q-%04d" % nxt
+            nxt += 1
+            prev[k] = qid
+        e["id"] = qid
+        e.setdefault("priority", "medium")
+        e.setdefault("owner", "Product Owner / SME")
+        e.setdefault("state", "open")
+        out[qid] = e
+    kb.c["questions"] = out
+    write_json(ws.p("kb", "question_ids.json"), prev)
+    # link questions back onto entities
+    index = {}
+    for coll, items in kb.c.items():
+        for eid in items:
+            index[eid] = coll
+    for qid, qq in out.items():
+        for a in qq.get("about", []) or []:
+            coll = index.get(a)
+            if coll and coll != "questions":
+                kb.c[coll][a].setdefault("questions", []).append(qid)
+
+
+def resolve_refs(kb):
+    unresolved = Counter()
+    for coll, items in kb.c.items():
+        for e in items.values():
+            refs = e.get("refs") or {}
+            res = {}
+            for rc, keys in refs.items():
+                if rc not in kb.c:
+                    continue
+                ids = []
+                for k in keys:
+                    rid = _resolve_ref(kb, rc, k)
+                    if rid:
+                        ids.append(rid)
+                    else:
+                        unresolved[rc] += 1
+                        e.setdefault("unresolved_refs", []).append("%s: %s" % (rc, k))
+                if ids:
+                    res[rc] = sorted(set(ids))
+            if res:
+                e["links"] = res
+    # backlinks
+    for coll, items in kb.c.items():
+        for eid, e in items.items():
+            for rc, ids in (e.get("links") or {}).items():
+                for rid in ids:
+                    tgt = kb.c[rc].get(rid)
+                    if tgt is not None:
+                        bl = tgt.setdefault("backlinks", {}).setdefault(coll, [])
+                        if eid not in bl:
+                            bl.append(eid)
+    return dict(unresolved)
+
+
+def link_structural(kb):
+    """Deterministic links that need no analyst: api->system, screen->system, integration->systems, etc."""
+    sys_ids = {e["key"]: eid for eid, e in kb.c["systems"].items()}
+    for coll in ("apis", "screens", "jobs", "entities", "components", "reports", "configs", "state_machines"):
+        for e in kb.c[coll].values():
+            s = e.get("system")
+            if s and str(s).lower() in sys_ids:
+                e.setdefault("refs", {}).setdefault("systems", [])
+                if str(s).lower() not in e["refs"]["systems"]:
+                    e["refs"]["systems"].append(str(s).lower())
+    for e in kb.c["integrations"].values():
+        for side in ("from", "to"):
+            s = str(e.get(side) or "").lower()
+            if s in sys_ids:
+                e.setdefault("refs", {}).setdefault("systems", [])
+                if s not in e["refs"]["systems"]:
+                    e["refs"]["systems"].append(s)
+
+
+def finalize(kb):
+    for coll, items in kb.c.items():
+        for e in items.values():
+            if coll not in ("documents", "jira", "questions", "anomalies"):
+                e["status"] = compute_status(e, coll)
+            e.pop("_statuses", None)
+            if coll == "processes":
+                e["steps"] = sorted(e.get("steps", []) or [], key=lambda s: (s.get("n") if isinstance(s.get("n"), (int, float)) else 999))
+
+
+def run_merge(ws):
+    kb = KB()
+    facts = baseline(ws, kb)
+    ov, narratives = overlay(ws, kb, facts)
+    claim_stats = reconcile_claims(kb)
+    link_structural(kb)
+    unresolved_refs = resolve_refs(kb)
+    finalize(kb)
+    generate_questions(ws, kb, ov)
+    for items in kb.c.values():
+        for e in items.values():
+            e.pop("_open_questions", None)
+    cfg = ws.config()
+    st = ws.state()
+    repos_meta = []
+    for r in ws.repos():
+        prof = read_json(ws.p("census", "repos", r["name"] + ".json"), {}) or {}
+        g = prof.get("git") or {}
+        repos_meta.append({"name": r["name"], "role": r.get("role"), "path": r["path"], "commit": g.get("commit"), "branch": g.get("branch"),
+                           "remote": g.get("remote"), "dirty": g.get("dirty"), "last_commit_date": g.get("last_commit_date"),
+                           "type": prof.get("inferred_type"), "loc": (prof.get("totals") or {}).get("loc"), "files": (prof.get("totals") or {}).get("files")})
+    phases = {}
+    for name, ph in (st.get("phases") or {}).items():
+        pk = ph.get("packets") or {}
+        phases[name] = {"status": ph.get("status"), "packets": len(pk), "done": sum(1 for p in pk.values() if p.get("status") == "done"),
+                        "failed": sum(1 for p in pk.values() if p.get("status") == "failed")}
+    status_counts = {coll: dict(Counter(e.get("status") for e in items.values())) for coll, items in kb.c.items()}
+    verification_counts = {coll: dict(Counter(e.get("verification") for e in items.values())) for coll, items in kb.c.items()}
+    out = {
+        "meta": {
+            "system_name": cfg.get("system_name", "System"), "subtitle": cfg.get("subtitle"), "organisation": cfg.get("organisation"),
+            "generated_at": now_iso(), "repos": repos_meta, "phases": phases, "depth": cfg.get("depth", "standard"),
+            "counts": {k: len(v) for k, v in kb.c.items()}, "status_counts": status_counts, "verification_counts": verification_counts,
+            "merge": {"facts": len(facts), "claim_reconciliation": claim_stats, "unresolved_refs": unresolved_refs, **{k: v for k, v in ov.items() if k != "dropped_candidates"},
+                      "dropped_candidates": len(ov.get("dropped_candidates", []))},
+            "audience": cfg.get("audience", "Product Owners and Subject-Matter Experts"),
+        },
+        "narrative": narratives,
+    }
+    for coll in COLLECTIONS:
+        out[coll] = sorted(kb.c[coll].values(), key=lambda e: e["id"])
+    write_json(ws.p("kb", "kb.json"), out, indent=1)
+    ws.mark_phase("merge", "done", entities=sum(len(v) for v in kb.c.values()))
+    print("merge: %s" % ", ".join("%s=%d" % (k, len(v)) for k, v in kb.c.items() if v))
+    if ov["invalid_outputs"]:
+        print("merge: %d analyst output file(s) had validation errors (valid parts merged); see meta.merge.invalid_outputs" % len(ov["invalid_outputs"]))
+    return out

@@ -1,0 +1,44 @@
+{
+  "system_name": "Example Claims Platform",
+  "subtitle": "Functional knowledge base for product owners and subject-matter experts",
+  "organisation": "Example Insurance - Claims IT",
+  "audience": "Product Owners and Subject-Matter Experts",
+  "depth": "standard",
+
+  "repos": [
+    {"path": "/work/src/claims-portal", "role": "core", "display_name": "Claims Portal (web)", "notes": "Customer and agent facing UI"},
+    {"path": "/work/src/claims-service", "role": "core", "aliases": ["claims-api", "claimsvc"]}
+  ],
+  "repo_roots": [
+    {"path": "/work/src/platform", "role": "adjacent",
+     "roles": {"policy-service": "upstream", "payments-gateway": "downstream", "common-lib": "shared-library"},
+     "include": [], "exclude": ["sandbox-*", "archived-*"]}
+  ],
+
+  "documents": [
+    {"path": "/work/docs/sops", "type": "sop", "authority": "approved", "owner": "Claims Operations"},
+    {"path": "/work/docs/brd/Claims-BRD-v4.docx", "type": "brd", "authority": "approved", "version": "4.0"},
+    {"path": "/work/docs/old-manuals", "type": "manual", "authority": "archived"}
+  ],
+  "wiki": [
+    {"path": "/work/exports/confluence-CLAIMS", "type": "wiki", "authority": "current", "url": "https://wiki.example.com/display/CLAIMS"}
+  ],
+  "include_repo_docs": true,
+
+  "jira": [
+    {"path": "/work/exports/jira-CLM.csv"},
+    {"path": "/work/exports/jira-json"}
+  ],
+  "jira_project_keys": ["CLM", "POL"],
+
+  "external_systems": [
+    {"name": "fraud-engine", "display_name": "Fraud scoring engine (vendor)", "role": "external", "kind": "vendor-saas",
+     "notes": "No code available; called by claims-service"}
+  ],
+
+  "exclude_globs": ["**/generated/**", "**/*.min.js", "**/vendor/**"],
+  "max_file_bytes": 1500000,
+  "packet_target_loc": null,
+  "git_max_commits": 20000,
+  "redact_emails": true
+}

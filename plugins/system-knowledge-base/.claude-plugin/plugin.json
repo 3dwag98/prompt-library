@@ -1,0 +1,9 @@
+{
+  "name": "system-knowledge-base",
+  "version": "1.0.0",
+  "description": "Code-first functional knowledge base of an existing application estate (many repositories plus SOPs, wiki and Jira) for product owners and SMEs, built by a swarm of sub-agents and published as one professional offline HTML document.",
+  "author": {
+    "name": "prompt-library maintainers"
+  },
+  "keywords": ["knowledge-base", "reverse-engineering", "documentation", "product-owner", "legacy", "multi-repo", "swarm"]
+}
