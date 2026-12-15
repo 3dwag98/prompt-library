@@ -317,6 +317,38 @@ def get_refund(refund_id: str):
     amount = Column(Numeric)
     status = Column(String)
 """,
+        "app/events.py": """import json
+import os
+
+import boto3
+
+sqs = boto3.client("sqs")
+s3 = boto3.client("s3")
+REFUND_EVENTS_QUEUE_URL = os.environ["REFUND_EVENTS_QUEUE_URL"]
+RECEIPTS_BUCKET = os.getenv("RECEIPTS_BUCKET")
+
+
+def publish_refund_completed(refund):
+    sqs.send_message(QueueUrl=REFUND_EVENTS_QUEUE_URL, MessageBody=json.dumps({"refund_id": refund.id, "amount": refund.amount}))
+
+
+def store_receipt(refund, pdf_bytes):
+    s3.put_object(Bucket=RECEIPTS_BUCKET, Key="receipts/%s.pdf" % refund.id, Body=pdf_bytes)
+""",
+        "app/cleanup.py": """import os
+
+import boto3
+
+RECEIPT_RETENTION_DAYS = 365
+s3 = boto3.client("s3")
+
+
+def handler(event, context):
+    bucket = os.environ["RECEIPTS_BUCKET"]
+    for obj in s3.list_objects_v2(Bucket=bucket, Prefix="receipts/").get("Contents", []):
+        if age_in_days(obj) > RECEIPT_RETENTION_DAYS:
+            s3.delete_object(Bucket=bucket, Key=obj["Key"])
+""",
     },
     "reporting-batch": {
         "requirements.txt": "pika==1.3.2\npsycopg2==2.9.9\nparamiko==3.4.0\n",
@@ -349,6 +381,377 @@ spec:
               image: registry.local/reporting-batch:1.4.0
 """,
         "config/settings.yaml": "database:\n  url: postgresql://reporter@orders-db:5432/orders\nsftp:\n  host: sftp.finance-partner.example.net\n",
+        "lambdas/finance_sender.py": """import os
+
+import boto3
+
+s3 = boto3.client("s3")
+
+
+def handler(event, context):
+    for record in event["Records"]:
+        bucket = record["s3"]["bucket"]["name"]
+        key = record["s3"]["object"]["key"]
+        s3.download_file(bucket, key, "/tmp/sales.parquet")
+        send_to_finance("/tmp/sales.parquet", os.environ["SFTP_HOST"])
+""",
+    },
+    "refund-notifier": {
+        "requirements.txt": "boto3==1.34.0\n",
+        "handler.py": """import json
+import os
+
+import boto3
+
+sns = boto3.client("sns")
+dynamodb = boto3.resource("dynamodb")
+TOPIC_ARN = os.environ["REFUND_TOPIC_ARN"]
+table = dynamodb.Table(os.environ["NOTIFY_TABLE"])
+
+
+def lambda_handler(event, context):
+    for record in event["Records"]:
+        refund = json.loads(record["body"])
+        if refund["amount"] <= 0:
+            continue
+        table.put_item(Item={"refund_id": refund["refund_id"], "status": "NOTIFIED"})
+        sns.publish(TopicArn=TOPIC_ARN, Subject="Refund processed", Message=json.dumps(refund))
+""",
+        "callbacks.py": """import json
+import os
+
+import boto3
+
+dynamodb = boto3.resource("dynamodb")
+table = dynamodb.Table(os.environ["NOTIFY_TABLE"])
+
+
+def handle_confirmation(event, context):
+    body = json.loads(event["body"])
+    table.update_item(Key={"refund_id": body["refund_id"]}, UpdateExpression="SET partner_status = :s",
+                      ExpressionAttributeValues={":s": body["status"]})
+    return {"statusCode": 204}
+""",
+    },
+    "data-pipelines": {
+        "requirements.txt": "apache-airflow-providers-amazon==8.16.0\napache-airflow-providers-postgres==5.10.0\n",
+        "dags/daily_sales_export.py": """from datetime import datetime, timedelta
+
+import boto3
+from airflow import DAG
+from airflow.datasets import Dataset
+from airflow.operators.python import PythonOperator
+from airflow.providers.amazon.aws.operators.glue import GlueJobOperator
+from airflow.providers.amazon.aws.operators.lambda_function import LambdaInvokeFunctionOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
+from airflow.sensors.external_task import ExternalTaskSensor
+
+SALES_DATASET = Dataset("s3://larkspur-reports/sales/")
+s3 = boto3.client("s3")
+default_args = {"owner": "data-team", "retries": 2, "retry_delay": timedelta(minutes=10)}
+
+
+def extract_sales(**context):
+    hook = PostgresHook(postgres_conn_id="orders_db")
+    rows = hook.get_records("SELECT order_id, total, status FROM orders WHERE created_at >= %(start)s")
+    s3.put_object(Bucket="larkspur-reports", Key="raw/orders.csv", Body=to_csv(rows))
+
+
+with DAG(
+    dag_id="daily_sales_export",
+    description="Builds the daily sales file for Finance",
+    schedule="30 1 * * *",
+    start_date=datetime(2024, 1, 1),
+    catchup=False,
+    default_args=default_args,
+    tags=["finance", "sales"],
+) as dag:
+    wait_for_snapshot = ExternalTaskSensor(
+        task_id="wait_for_orders_snapshot",
+        external_dag_id="orders_snapshot",
+        external_task_id="snapshot_orders",
+    )
+    extract = PythonOperator(task_id="extract_sales", python_callable=extract_sales)
+    aggregate = GlueJobOperator(task_id="aggregate_sales", job_name="sales-aggregation", outlets=[SALES_DATASET])
+    notify = LambdaInvokeFunctionOperator(task_id="send_to_finance", function_name="finance-file-sender")
+
+    wait_for_snapshot >> extract >> aggregate >> notify
+""",
+        "dags/orders_snapshot.py": """import boto3
+import pendulum
+from airflow.decorators import dag, task
+
+s3 = boto3.client("s3")
+
+
+@dag(schedule="@daily", start_date=pendulum.datetime(2024, 1, 1), catchup=False, tags=["orders"])
+def orders_snapshot():
+    @task
+    def snapshot_orders():
+        return hook.copy_expert("COPY (SELECT * FROM orders) TO STDOUT", "/tmp/orders.csv")
+
+    @task
+    def publish_snapshot(path):
+        s3.upload_file(path, "larkspur-reports", "snapshots/orders.csv")
+
+    publish_snapshot(snapshot_orders())
+
+
+orders_snapshot()
+""",
+        "dags/finance_reconciliation.py": """import pendulum
+from airflow import DAG
+from airflow.datasets import Dataset
+from airflow.operators.bash import BashOperator
+from airflow.operators.trigger_dagrun import TriggerDagRunOperator
+
+with DAG("finance_reconciliation", schedule=[Dataset("s3://larkspur-reports/sales/")],
+         start_date=pendulum.datetime(2024, 1, 1), catchup=False) as dag:
+    reconcile = BashOperator(task_id="reconcile", bash_command="python -m recon.run --date {{ ds }}")
+    archive = TriggerDagRunOperator(task_id="trigger_archive", trigger_dag_id="sales_archive")
+    reconcile >> archive
+""",
+        "glue/sales_aggregation.py": """import sys
+
+from awsglue.context import GlueContext
+from pyspark.context import SparkContext
+
+glue = GlueContext(SparkContext.getOrCreate())
+spark = glue.spark_session
+orders = spark.read.csv("s3://larkspur-reports/raw/orders.csv", header=True)
+daily = orders.groupBy("status").sum("total")
+daily.write.mode("overwrite").parquet("s3://larkspur-reports/sales/")
+""",
+    },
+    "platform-infra": {
+        "variables.tf": """variable "env" {
+  description = "Deployment environment"
+  default     = "dev"
+}
+
+variable "db_password" {
+  sensitive = true
+}
+""",
+        "terraform.tfvars": 'env = "prod"\n',
+        "main.tf": """locals {
+  prefix = "larkspur-${var.env}"
+}
+""",
+        "messaging.tf": """resource "aws_sqs_queue" "refund_events" {
+  name                       = "${local.prefix}-refund-events"
+  visibility_timeout_seconds = 60
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.refund_events_dlq.arn
+    maxReceiveCount     = 5
+  })
+}
+
+resource "aws_sqs_queue" "refund_events_dlq" {
+  name = "${local.prefix}-refund-events-dlq"
+}
+
+resource "aws_sns_topic" "refunds" {
+  name = "${local.prefix}-refunds"
+}
+
+resource "aws_sns_topic_subscription" "refunds_partner" {
+  topic_arn = aws_sns_topic.refunds.arn
+  protocol  = "https"
+  endpoint  = "https://hooks.loyalty-partner.example.net/refunds"
+}
+""",
+        "lambdas.tf": """data "archive_file" "refund_notifier" {
+  type        = "zip"
+  source_dir  = "${path.module}/../refund-notifier"
+  output_path = "${path.module}/build/refund-notifier.zip"
+}
+
+resource "aws_lambda_function" "refund_notifier" {
+  function_name = "${local.prefix}-refund-notifier"
+  handler       = "handler.lambda_handler"
+  runtime       = "python3.12"
+  filename      = data.archive_file.refund_notifier.output_path
+  timeout       = 30
+
+  environment {
+    variables = {
+      REFUND_TOPIC_ARN = aws_sns_topic.refunds.arn
+      NOTIFY_TABLE     = aws_dynamodb_table.refund_notifications.name
+    }
+  }
+}
+
+resource "aws_lambda_event_source_mapping" "refund_events" {
+  event_source_arn = aws_sqs_queue.refund_events.arn
+  function_name    = aws_lambda_function.refund_notifier.arn
+  batch_size       = 10
+}
+
+resource "aws_lambda_function" "partner_callback" {
+  function_name = "${local.prefix}-partner-callback"
+  handler       = "callbacks.handle_confirmation"
+  runtime       = "python3.12"
+  filename      = data.archive_file.refund_notifier.output_path
+
+  environment {
+    variables = {
+      NOTIFY_TABLE = aws_dynamodb_table.refund_notifications.name
+    }
+  }
+}
+
+module "finance_file_sender" {
+  source        = "./modules/python-lambda"
+  function_name = "finance-file-sender"
+  handler       = "finance_sender.handler"
+  source_dir    = "${path.module}/../reporting-batch/lambdas"
+  environment = {
+    SFTP_HOST = "sftp.finance-partner.example.net"
+  }
+}
+
+resource "aws_s3_bucket_notification" "reports" {
+  bucket = aws_s3_bucket.reports.id
+
+  lambda_function {
+    lambda_function_arn = module.finance_file_sender.arn
+    events              = ["s3:ObjectCreated:*"]
+    filter_prefix       = "sales/"
+  }
+}
+
+resource "aws_lambda_function" "receipts_cleanup" {
+  function_name = "${local.prefix}-receipts-cleanup"
+  handler       = "app.cleanup.handler"
+  runtime       = "python3.12"
+  s3_bucket     = "larkspur-artifacts"
+  s3_key        = "payment-service/cleanup.zip"
+
+  environment {
+    variables = {
+      RECEIPTS_BUCKET = aws_s3_bucket.receipts.bucket
+    }
+  }
+}
+
+resource "aws_cloudwatch_event_rule" "nightly_cleanup" {
+  name                = "${local.prefix}-nightly-receipts-cleanup"
+  description         = "Deletes refund receipts older than the retention period"
+  schedule_expression = "cron(0 3 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "nightly_cleanup" {
+  rule = aws_cloudwatch_event_rule.nightly_cleanup.name
+  arn  = aws_lambda_function.receipts_cleanup.arn
+}
+""",
+        "modules/python-lambda/main.tf": """variable "function_name" {}
+variable "handler" {}
+variable "source_dir" {}
+variable "environment" {
+  default = {}
+}
+
+resource "aws_lambda_function" "this" {
+  function_name = var.function_name
+  handler       = var.handler
+  runtime       = "python3.12"
+  filename      = "${var.source_dir}.zip"
+
+  environment {
+    variables = var.environment
+  }
+}
+
+output "arn" {
+  value = aws_lambda_function.this.arn
+}
+""",
+        "data.tf": """resource "aws_s3_bucket" "reports" {
+  bucket = "larkspur-reports"
+}
+
+resource "aws_s3_bucket" "receipts" {
+  bucket = "${local.prefix}-receipts"
+}
+
+resource "aws_dynamodb_table" "refund_notifications" {
+  name         = "${local.prefix}-refund-notifications"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "refund_id"
+
+  attribute {
+    name = "refund_id"
+    type = "S"
+  }
+}
+
+resource "aws_db_instance" "orders" {
+  identifier     = "orders-db"
+  engine         = "postgres"
+  instance_class = "db.t3.medium"
+  db_name        = "orders"
+  username       = "orders"
+  password       = var.db_password
+}
+
+resource "aws_secretsmanager_secret" "payment_gateway" {
+  name = "payment/gateway-api-key"
+}
+""",
+        "compute.tf": """resource "aws_ecs_task_definition" "payment_service" {
+  family = "payment-service"
+  container_definitions = jsonencode([
+    {
+      name  = "payment-service"
+      image = "123456789012.dkr.ecr.eu-west-1.amazonaws.com/payment-service:1.4.0"
+      environment = [
+        { name = "REFUND_EVENTS_QUEUE_URL", value = aws_sqs_queue.refund_events.url },
+        { name = "RECEIPTS_BUCKET", value = aws_s3_bucket.receipts.bucket }
+      ]
+    }
+  ])
+}
+
+resource "aws_ecs_service" "payment_service" {
+  name            = "payment-service"
+  task_definition = aws_ecs_task_definition.payment_service.arn
+  desired_count   = 2
+}
+
+resource "aws_glue_job" "sales_aggregation" {
+  name     = "sales-aggregation"
+  role_arn = "arn:aws:iam::123456789012:role/glue"
+
+  command {
+    script_location = "s3://larkspur-artifacts/glue/sales_aggregation.py"
+  }
+}
+
+resource "aws_mwaa_environment" "pipelines" {
+  name               = "${local.prefix}-airflow"
+  dag_s3_path        = "dags/"
+  source_bucket_arn  = "arn:aws:s3:::larkspur-artifacts"
+}
+""",
+        "api.tf": """resource "aws_apigatewayv2_api" "partner" {
+  name          = "${local.prefix}-partner-api"
+  protocol_type = "HTTP"
+}
+
+resource "aws_apigatewayv2_integration" "partner_callback" {
+  api_id           = aws_apigatewayv2_api.partner.id
+  integration_type = "AWS_PROXY"
+  integration_uri  = aws_lambda_function.partner_callback.invoke_arn
+}
+
+resource "aws_apigatewayv2_route" "refund_confirmation" {
+  api_id    = aws_apigatewayv2_api.partner.id
+  route_key = "POST /partner/refund-confirmations"
+  target    = "integrations/${aws_apigatewayv2_integration.partner_callback.id}"
+}
+""",
     },
 }
 
@@ -426,7 +829,8 @@ def main(target):
     cfg = {
         "system_name": "Larkspur Order Management",
         "subtitle": "Functional knowledge base (fixture)",
-        "repo_roots": [{"path": repos, "role": "adjacent", "roles": {"order-service": "core", "order-web": "core", "payment-service": "core"}}],
+        "repo_roots": [{"path": repos, "role": "adjacent", "roles": {"order-service": "core", "order-web": "core", "payment-service": "core",
+                                                                     "platform-infra": "infrastructure"}}],
         "documents": [{"path": docs, "type": "sop", "authority": "approved"}],
         "jira": [{"path": os.path.join(target, "jira.csv")}],
         "depth": "standard",

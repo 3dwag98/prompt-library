@@ -18,7 +18,7 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 
 from .common import (
-    file_language, now_iso, read_jsonl, read_text, redact_code, short_hash, walk_repo, write_json, write_jsonl,
+    file_language, now_iso, read_json, read_jsonl, read_text, redact_code, short_hash, walk_repo, write_json, write_jsonl,
 )
 from .configmap import CONFIG_FILE_RE, ConfigResolver, flatten_config_file
 
@@ -59,6 +59,10 @@ class Ctx(object):
         if lang == "python":
             for m in re.finditer(r"(?m)^([A-Z][A-Z0-9_]+)\s*=\s*['\"]([^'\"\n]*)['\"]", text):
                 self.local_consts[m.group(1)] = m.group(2)
+            # NAME = os.environ["VAR"] / os.environ.get("VAR") / os.getenv("VAR") -> ${VAR}, so the value can be
+            # resolved through configuration or deployment wiring (Terraform environment blocks) later on.
+            for m in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*\w+\s*)?=\s*os\.(?:environ\s*\[\s*|environ\.get\s*\(\s*|getenv\s*\(\s*)['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]", text):
+                self.local_consts.setdefault(m.group(1), "${%s}" % m.group(2))
         # Spring / Micronaut field injection: @Value("${key}") String name -> resolve through config
         for m in re.finditer(r"@Value\s*\(\s*\"(\$\{[^}]+\})\"\s*\)\s*(?:private|protected|public)?\s*(?:final\s+)?[\w<>]+\s+(\w+)", text):
             self.local_consts[m.group(2)] = m.group(1)
@@ -413,12 +417,23 @@ def run_scan(ws, only=None, jobs=None):
     return results
 
 
-def load_facts(ws, repo=None, categories=None):
+def load_facts(ws, repo=None, categories=None, stitched=True):
+    """Scanned facts. With `stitched`, values resolved during stitching (resources named through
+    Terraform wiring) are applied and facts derived from infrastructure are included."""
     out = []
     names = [repo] if repo else [r["name"] for r in ws.repos()]
+    overlay = (read_json(ws.p("stitch", "resolutions.json"), {}) or {}) if stitched else {}
     for n in names:
         for f in read_jsonl(ws.p("scan", "facts", n + ".jsonl")):
             if categories and f["category"] not in categories:
+                continue
+            o = overlay.get(f["id"])
+            if o:
+                f["data"].update(o.get("data") or {})
+            out.append(f)
+    if stitched:
+        for f in read_jsonl(ws.p("stitch", "derived_facts.jsonl")):
+            if (repo and f["repo"] != repo) or (categories and f["category"] not in categories):
                 continue
             out.append(f)
     return out

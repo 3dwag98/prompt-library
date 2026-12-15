@@ -17,7 +17,8 @@ tracers and the open-questions register rather than being dropped."""
 import re
 from collections import Counter, defaultdict
 
-from .common import now_iso, norm_path, path_segments, read_json, route_match_score, short_hash, write_json
+from . import infra, wiring
+from .common import now_iso, norm_path, path_segments, read_json, route_match_score, short_hash, write_json, write_jsonl
 from .scanner import load_facts
 
 BROKER_FAMILY = {
@@ -84,7 +85,13 @@ def _resolve_alias(alias, name):
 def run_stitch(ws):
     alias = build_alias_map(ws)
     repos = [r["name"] for r in ws.repos()]
-    facts = load_facts(ws)
+    facts = load_facts(ws, stitched=False)
+    # cloud registry first: names behind environment variables become real resource names, and
+    # infrastructure-only entry points (API Gateway routes, EventBridge schedules) become derived facts
+    reg = infra.build_registry(ws)
+    resolutions = infra.resolve_facts(reg, facts)
+    derived = wiring.derived_facts(reg, facts)
+    facts = facts + derived
     endpoints = [f for f in facts if f["category"] in ("endpoint", "contract_op") and f["data"].get("path") and f["data"].get("method") not in ("SOAP",)]
     calls = [f for f in facts if f["category"] == "http_client"]
     bases = defaultdict(list)
@@ -247,6 +254,14 @@ def run_stitch(ws):
             add_link("http", c["repo"], best[2]["repo"], [_ref(c)], [_ref(best[2])], "route-" + best[1],
                      "high" if top >= 100 else ("medium" if top >= 70 else "low"), method=method, path=call_path, endpoint_path=best[2]["data"]["path"])
 
+    # ---- infrastructure wiring (queues, topics, buckets, rules -> code) ------
+    cloud = [l for l in wiring.cloud_links(reg, facts, add_link, externals, _host_label) if l]
+    wired = defaultdict(set)
+    for l in cloud:
+        if l.get("channel") and l.get("to_system"):
+            wired[(BROKER_FAMILY.get(l.get("broker"), l.get("broker") or "msg"), str(l["channel"]).lower())].add(l["to_system"])
+            wired[("s3:" + str(l["channel"]).lower(), "")].add(l["to_system"])
+
     # ---- messaging --------------------------------------------------------
     chans = defaultdict(lambda: {"producers": [], "consumers": []})
     for f in facts:
@@ -269,14 +284,19 @@ def run_stitch(ws):
     for (fam, ch), v in sorted(chans.items()):
         prods = sorted({p["repo"] for p in v["producers"]})
         cons = sorted({c["repo"] for c in v["consumers"]})
+        wired_to = sorted(wired.get((fam, ch), set()))
         channels.append({"broker": fam, "channel": ch, "producers": [_ref(p) for p in v["producers"]][:40],
-                         "consumers": [_ref(c) for c in v["consumers"]][:40], "producer_systems": prods, "consumer_systems": cons})
+                         "consumers": [_ref(c) for c in v["consumers"]][:40], "producer_systems": prods,
+                         "consumer_systems": sorted(set(cons) | set(wired_to)), "wired_consumers": wired_to,
+                         "resource": next((p["data"].get("resource") for p in v["producers"] + v["consumers"] if p["data"].get("resource")), None)})
         if prods and cons:
             for ps in prods:
                 for cs in cons:
                     add_link("message", ps, cs, [_ref(p) for p in v["producers"] if p["repo"] == ps][:10],
                              [_ref(c) for c in v["consumers"] if c["repo"] == cs][:10], "channel-name", "high" if ps != cs else "medium",
                              broker=fam, channel=ch, same_system=ps == cs)
+        elif prods and wired_to:
+            pass  # consumed by code that infrastructure wires to the channel (linked above)
         elif prods:
             for ps in prods:
                 add_link("message", ps, None, [_ref(p) for p in v["producers"] if p["repo"] == ps][:10], [], "no-consumer-in-estate", "medium", broker=fam, channel=ch)
@@ -325,13 +345,19 @@ def run_stitch(ws):
     for f in facts:
         if f["category"] == "file_transfer" and f["data"].get("target"):
             buckets[(f["data"].get("protocol"), f["data"]["target"].lower())].append(f)
+    wired_pairs = {(l.get("from_system"), l.get("to_system"), str(l.get("channel") or "").lower()) for l in cloud}
     for (proto, tgt), fs in buckets.items():
         systems = sorted({f["repo"] for f in fs})
         if len(systems) > 1:
+            wr = {f["repo"] for f in fs if (f["data"].get("op") or "").lower() in wiring.WRITE_OPS}
             for i, a in enumerate(systems):
                 for b in systems[i + 1:]:
-                    add_link("file", a, b, [_ref(f) for f in fs if f["repo"] == a][:3], [_ref(f) for f in fs if f["repo"] == b][:3],
-                             "shared-storage", "medium", protocol=proto, target=tgt)
+                    src, dst = (b, a) if (b in wr and a not in wr) else (a, b)
+                    if (src, dst, tgt) in wired_pairs or (dst, src, tgt) in wired_pairs:
+                        continue
+                    add_link("file", src, dst, [_ref(f) for f in fs if f["repo"] == src][:3], [_ref(f) for f in fs if f["repo"] == dst][:3],
+                             "shared-storage", "medium", protocol=proto, target=tgt,
+                             resource=next((f["data"].get("resource") for f in fs if f["data"].get("resource")), None))
 
     # ---- contracts naming consumers/providers -----------------------------
     for f in facts:
@@ -350,6 +376,10 @@ def run_stitch(ws):
             transfers[f["repo"]].add(str(f["data"].get("protocol") or "file").lower())
     for f in facts:
         if f["category"] == "external_url":
+            if f["path"].endswith((".tf", ".tfvars", ".hcl")) and reg["resources"]:
+                continue  # infrastructure definitions: covered by the cloud registry and its wiring
+            if re.match(r"(?i)^(s3a?|arn):", str(f["data"].get("url") or "")):
+                continue  # a bucket or resource, not an external host
             host = f["data"].get("host")
             lab = _host_label(host)
             if not lab or _resolve_alias(alias, lab):
@@ -371,6 +401,10 @@ def run_stitch(ws):
             if len(ext["calls"]) < 30:
                 ext["calls"].append(_ref(f))
 
+    # ---- pipelines and data ownership ----------------------------------------
+    dags = wiring.dag_graph(facts, add_link)
+    stores = wiring.data_stores(facts, reg)
+
     unconsumed = []
     for e in endpoints:
         if e["category"] == "endpoint" and e["id"] not in consumed:
@@ -386,10 +420,21 @@ def run_stitch(ws):
     out = {
         "generated_at": now_iso(), "repos": repos, "aliases": alias, "links": links, "channels": channels,
         "external_systems": ext_list, "unconsumed_endpoints": unconsumed[:5000], "shared_databases": shared_db,
-        "shared_tables": shared_tables, "stats": dict(stats),
+        "shared_tables": shared_tables, "dag_graph": dags, "data_stores": stores, "stats": dict(stats),
+        "cloud": {"resources": len(reg["resources"]), "edges": len(reg["edges"]), "resolved_facts": len(resolutions), "derived_facts": len(derived),
+                  "roots": reg["roots"]},
     }
     write_json(ws.p("stitch", "links.json"), out, indent=1)
+    write_json(ws.p("stitch", "infra.json"), reg, indent=1)
+    write_json(ws.p("stitch", "resolutions.json"), {fid: {"data": {k: v for k, v in f["data"].items() if k in ("channel", "target", "table", "resource",
+                                                                                                         "name", "raw", "resolved_by")}}
+                                                     for f in facts if f["id"] in resolutions for fid in [f["id"]]}, indent=1)
+    write_jsonl(ws.p("stitch", "derived_facts.jsonl"), derived)
     ws.mark_phase("stitch", "done", links=len(links), externals=len(ext_list))
     print("stitch: %d links (%s), %d channels, %d external systems, %d endpoints without an in-estate consumer, %d shared tables" % (
         len(links), ", ".join("%s=%d" % kv for kv in stats.most_common(8)), len(channels), len(ext_list), len(unconsumed), len(shared_tables)))
+    if reg["resources"]:
+        print("stitch: cloud registry %d resources, %d wiring edges; %d facts resolved to resources; %d derived facts (endpoints/schedules); "
+              "%d DAGs, %d DAG dependencies; %d data stores" % (len(reg["resources"]), len(reg["edges"]), len(resolutions), len(derived),
+                                                               len([n for n in dags["nodes"] if not n.get("external")]), len(dags["edges"]), len(stores)))
     return out

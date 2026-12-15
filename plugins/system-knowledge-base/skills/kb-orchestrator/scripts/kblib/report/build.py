@@ -15,6 +15,7 @@ from pathlib import Path
 from ..common import make_id, read_json, redact_code, slugify, web_url_for
 from . import diagrams as D
 from .diagrams import esc
+from .views import ContextViews
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 
@@ -39,15 +40,19 @@ COLL_LABEL = {
     "apis": "API endpoint", "integrations": "Integration", "channels": "Message channel", "entities": "Data entity", "state_machines": "Lifecycle",
     "rules": "Business rule", "jobs": "Scheduled job", "roles": "Role", "reports": "Report / output", "configs": "Configuration", "glossary": "Term",
     "documents": "Document", "doc_claims": "Document claim", "jira": "Jira issue", "questions": "Open question", "anomalies": "Anomaly",
+    "resources": "Cloud resource", "contexts": "Bounded context", "findings": "Risk finding", "decisions": "Decision (ADR)",
 }
 ROLE_CLASS = {"core": "n-core", "adjacent": "n-adjacent", "upstream": "n-adjacent", "downstream": "n-adjacent", "external": "n-external",
               "shared": "n-shared", "library": "n-shared", "shared-library": "n-shared", "infrastructure": "n-shared"}
-KIND_LABEL = {"http": "HTTP", "grpc": "gRPC", "soap": "SOAP", "message": "event", "database": "shared DB", "file": "file", "contract": "contract"}
+KIND_LABEL = {"http": "HTTP", "grpc": "gRPC", "soap": "SOAP", "message": "event", "database": "shared DB", "file": "file", "contract": "contract",
+              "invoke": "invokes", "dependency": "pipeline dependency"}
 
 # per-collection detail fields: (field, label, tech_only)
 DETAIL_FIELDS = {
     "systems": [("business_purpose", "Business purpose", 0), ("description", "Description", 0), ("role", "Role in scope", 0), ("kind", "Kind", 0),
-                ("tech_stack", "Technology", 1), ("languages", "Languages", 1), ("loc", "Lines of code", 1), ("repo", "Repository", 1), ("hosts", "Hosts", 1)],
+                ("tech_stack", "Technology", 1), ("languages", "Languages", 1), ("loc", "Lines of code", 1), ("repo", "Repository", 1), ("hosts", "Hosts", 1),
+                ("conventions", "Conventions", 1), ("change_guide", "How to change it", 1), ("testing", "Tests", 1), ("operations", "Operations", 1),
+                ("extension_points", "Extension points", 1)],
     "capabilities": [("description", "Description", 0), ("level", "Level", 0), ("parent", "Parent", 0), ("systems", "Systems", 0), ("actors", "Actors", 0)],
     "processes": [("description", "Description", 0), ("trigger", "Trigger", 0), ("actors", "Actors", 0), ("systems", "Systems", 0), ("outcome", "Outcome", 0),
                   ("frequency", "Frequency", 0), ("sla", "Timing / SLA", 0)],
@@ -58,13 +63,17 @@ DETAIL_FIELDS = {
     "integrations": [("description", "Description", 0), ("from", "From", 0), ("to", "To", 0), ("kind", "Kind", 0), ("trigger", "Trigger", 0),
                      ("direction", "Direction", 0), ("sync", "Caller waits for answer", 0),
                      ("data_exchanged", "Data exchanged", 0), ("error_handling", "Error handling", 0), ("frequency", "Frequency", 0), ("method", "Method", 1), ("path", "Path", 1),
-                     ("channel", "Channel", 1), ("broker", "Broker", 1), ("via_system", "Via", 1), ("match", "Matched by", 1), ("confidence", "Match confidence", 1)],
+                     ("channel", "Channel", 1), ("broker", "Broker", 1), ("via_system", "Via", 1), ("match", "Matched by", 1), ("confidence", "Match confidence", 1),
+                     ("resource", "Cloud resource", 1), ("target_resource", "Target resource", 1), ("wiring", "Infrastructure wiring", 1), ("service", "Cloud service", 1),
+                     ("filter", "Filter", 1)],
     "channels": [("description", "Description", 0), ("broker", "Broker", 0), ("producers", "Producers", 0), ("consumers", "Consumers", 0), ("payload", "Payload", 0)],
     "entities": [("business_meaning", "Business meaning", 0), ("system", "Owned by", 0), ("table", "Table / collection", 1), ("orm", "Defined by", 1)],
-    "state_machines": [("entity", "Entity", 0), ("field", "Field", 1), ("states", "States", 0), ("note", "Note", 0)],
+    "state_machines": [("entity", "Entity", 0), ("kind", "Kind", 0), ("field", "Field", 1), ("states", "States", 0), ("invariants", "Rules every change must keep", 0),
+                       ("carriers", "Where the state is held", 1), ("parts", "Spans systems", 0), ("readers", "Who reads the state", 1), ("note", "Note", 0)],
     "rules": [("statement", "Rule", 0), ("category", "Category", 0), ("system", "System", 0), ("rationale", "Rationale", 0)],
     "jobs": [("does", "What it does", 0), ("schedule_human", "When", 0), ("schedule", "Schedule expression", 1), ("system", "System", 0),
-             ("scheduler", "Scheduler", 1), ("handler", "Handler", 1)],
+             ("scheduler", "Scheduler", 1), ("handler", "Handler", 1), ("schedule_kind", "Triggered by", 0), ("datasets", "Datasets", 1),
+             ("tasks", "Tasks", 1)],
     "roles": [("description", "Description", 0), ("systems", "Systems", 0), ("source", "Defined in", 1)],
     "reports": [("description", "Description", 0), ("kind", "Kind", 0), ("format", "Format", 0), ("audience", "Audience", 0), ("system", "System", 0),
                 ("mechanism", "Mechanism", 1)],
@@ -80,22 +89,35 @@ DETAIL_FIELDS = {
     "questions": [("question", "Question", 0), ("why", "Raised because", 0), ("priority", "Priority", 0), ("owner", "Suggested owner", 0),
                   ("detail", "Detail", 0), ("state", "State", 0)],
     "anomalies": [("description", "Description", 0)],
+    "resources": [("service", "Service", 0), ("kind", "Kind", 0), ("system", "Runs code of", 0), ("map_confidence", "Mapping confidence", 1),
+                  ("address", "Terraform address", 1), ("wiring", "Wiring", 1), ("env_bindings", "Environment variables", 1), ("attributes", "Settings", 1)],
+    "contexts": [("description", "Responsibility", 0), ("systems", "Systems", 0), ("capabilities", "Capabilities", 0), ("owned_data", "Owns data", 0),
+                 ("language", "Ubiquitous language", 0), ("relations", "Relationships", 0)],
+    "findings": [("statement", "What can go wrong", 0), ("label", "Label", 0), ("impact", "Impact", 0), ("class", "Kind", 1), ("lifecycle", "Lifecycle", 0),
+                 ("system", "System", 0), ("sequence", "How it happens", 1), ("unverified_step", "Step not confirmed", 0), ("fix", "Smallest fix", 1),
+                 ("regression_test", "Test that would catch it", 1), ("detect_in_prod", "How to detect it in production", 1)],
+    "decisions": [("decision", "What was decided", 0), ("context", "Why", 0), ("consequences", "Consequences", 0), ("systems", "Systems", 0),
+                  ("alternatives", "Alternatives visible in code", 1)],
 }
 
 SECTIONS = [
     # id, title, group, level (business/functional/technical)
     ("overview", "Overview", "Summary", "business"),
     ("landscape", "System landscape", "Summary", "business"),
+    ("context", "Context map", "Summary", "business"),
     ("capabilities", "Capabilities", "Functional view", "business"),
     ("processes", "Business processes", "Functional view", "business"),
     ("screens", "Screens & journeys", "Functional view", "functional"),
     ("roles", "Roles & access", "Functional view", "functional"),
     ("rules", "Business rules", "Functional view", "business"),
-    ("data", "Data & lifecycles", "Functional view", "functional"),
+    ("data", "Data model", "Functional view", "functional"),
+    ("lifecycles", "Lifecycles & risks", "Functional view", "functional"),
     ("integrations", "Integrations & data flows", "Technical view", "functional"),
     ("apis", "API catalog", "Technical view", "technical"),
-    ("jobs", "Jobs, reports & outputs", "Technical view", "functional"),
+    ("jobs", "Schedules, pipelines & outputs", "Technical view", "functional"),
+    ("cloud", "Cloud infrastructure", "Technical view", "technical"),
     ("config", "Configuration & flags", "Technical view", "technical"),
+    ("engineering", "Engineering guide", "Technical view", "technical"),
     ("docs", "Documentation check", "Traceability", "business"),
     ("jira", "Jira traceability", "Traceability", "functional"),
     ("glossary", "Glossary", "Reference", "business"),
@@ -112,17 +134,21 @@ def describe_cron(expr):
     if not expr:
         return ""
     e = str(expr).strip()
+    presets = {"@hourly": "Every hour", "@daily": "Daily at midnight", "@midnight": "Daily at midnight", "@weekly": "Weekly (Sunday midnight)",
+               "@monthly": "Monthly (1st, midnight)", "@yearly": "Yearly (1 January)", "@annually": "Yearly (1 January)", "@once": "Once"}
+    if e in presets:
+        return presets[e]
     m = re.match(r"^(?:rate|every)\(?\s*(\d+)\s*(minute|hour|day)s?\)?$", e, re.I)
     if m:
         return "Every %s %s%s" % (m.group(1), m.group(2).lower(), "s" if m.group(1) != "1" else "")
     m = re.match(r"^cron\((.*)\)$", e)
+    aws = bool(m)
     if m:
         e = m.group(1)
     parts = e.split()
-    if len(parts) == 6 and not re.match(r"^\d{4}$", parts[-1]):
-        parts = parts[1:]  # drop seconds (Spring/Quartz)
-    elif len(parts) == 6:
-        parts = parts[:5]
+    if len(parts) == 6:
+        # cloud scheduler: minute hour day month weekday year; Spring/Quartz: second minute hour day month weekday
+        parts = parts[:5] if aws or re.match(r"^\d{4}$", parts[-1]) else parts[1:]
     if len(parts) != 5:
         return ""
     mi, hr, dom, mon, dow = parts
@@ -153,7 +179,7 @@ def describe_cron(expr):
     return ""
 
 
-class Report(object):
+class Report(ContextViews):
     def __init__(self, ws, kb, validation, stitch):
         self.ws = ws
         self.kb = kb
@@ -1013,17 +1039,7 @@ class Report(object):
                     self.figure(svg, "Entities and their relationships (PK primary key, FK foreign key).")))
         if ers:
             out.append("<h2>Data models</h2>" + "".join(ers))
-        sms = self.items("state_machines")
-        if sms:
-            out.append("<h2>Lifecycles (status flows)</h2>")
-            for sm in sms:
-                svg = self.state_svg(sm)
-                qs = "".join('<li>%s %s</li>' % (self.ref(q, q, "ref qid"), esc((self.get(q) or {}).get("question", ""))) for q in sm.get("questions") or [] if q in self.index)
-                out.append('<div class="card"><h3>%s %s</h3>%s%s</div>' % (
-                    self.ref(sm["id"]), self.badge(sm.get("status"), True),
-                    self.figure(svg, "Allowed status changes found in code. Dashed: transition not evidenced in the provided code.") if svg else "",
-                    ('<div class="attention"><ul>%s</ul></div>' % qs) if qs else ""))
-        return self.sec("data", "Data & lifecycles", "".join(out), "Business data the system stores, how it relates, and how its status changes.")
+        return self.sec("data", "Data model", "".join(out), "Business data the system stores and how it relates. Status flows are under Lifecycles & risks.")
 
     def s_integrations(self):
         out = []
@@ -1084,13 +1100,16 @@ class Report(object):
         rows = []
         for j in self.items("jobs"):
             when = j.get("schedule_human") or describe_cron(j.get("schedule")) or j.get("schedule") or ""
+            if j.get("schedule_kind") == "dataset" and not j.get("schedule_human"):
+                when = "When its input data is updated (%s)" % (", ".join(map(str, j.get("datasets") or [])) or j.get("schedule") or "dataset")
             rows.append(([self.ref(j["id"]), self.sys_ref(j.get("system")), esc(when), '<code class="tech-only">%s</code>' % esc(j.get("schedule") or ""),
                           self.linkify(j.get("does") or ""), self.badge(j.get("status"), True), self.cites(j.get("evidence"), 2)],
                          [self.label(j), j.get("system") or "", when, j.get("schedule") or "", "", j.get("status") or "", ""], j.get("status"),
                          " ".join([self.label(j), j.get("does") or "", when]), j["id"]))
-        out.append("<h2>Scheduled jobs and background processing</h2>" + self.table("jobs", [("Job", ""), ("System", ""), ("When", ""), ("Expression", "tech-only"),
+        out.append("<h2>Scheduled jobs, pipelines and background processing</h2>" + self.table("jobs", [("Job", ""), ("System", ""), ("When", ""), ("Expression", "tech-only"),
                                                                                          ("What it does", "wide"), ("Status", ""), ("Evidence", "c-ev")], rows,
                                                                                         empty="No scheduled jobs were found."))
+        out.append(self.pipelines_html())
         rows = []
         for r in self.items("reports"):
             rows.append(([self.ref(r["id"]), self.sys_ref(r.get("system")), esc(r.get("kind") or ""), esc(r.get("format") or ""), self.linkify(r.get("description") or ""),
@@ -1109,7 +1128,7 @@ class Report(object):
                              " ".join([self.label(c), c.get("kind") or ""]), c["id"]))
             out.append('<div class="tech-only"><h2>Deployable components</h2>%s</div>' % self.table(
                 "components", [("Component", ""), ("System", ""), ("Kind", ""), ("Image / schedule", ""), ("Evidence", "c-ev")], rows, status_col=False))
-        return self.sec("jobs", "Jobs, reports & outputs", "".join(out), "Work the system does on a schedule or in the background, and what it produces.")
+        return self.sec("jobs", "Schedules, pipelines & outputs", "".join(out), "Work the system does on a schedule or in the background, and what it produces.")
 
     def s_config(self):
         rows = []
@@ -1261,14 +1280,17 @@ class Report(object):
         return out
 
     def render(self):
-        sections = [self.s_overview(), self.s_landscape(), self.s_capabilities(), self.s_processes(), self.s_screens(), self.s_roles(), self.s_rules(), self.s_data(),
-                    self.s_integrations(), self.s_apis(), self.s_jobs(), self.s_config(), self.s_docs(), self.s_jira(), self.s_glossary(), self.s_questions(),
+        sections = [self.s_overview(), self.s_landscape(), self.s_context(), self.s_capabilities(), self.s_processes(), self.s_screens(), self.s_roles(),
+                    self.s_rules(), self.s_data(), self.s_lifecycles(), self.s_integrations(), self.s_apis(), self.s_jobs(), self.s_cloud(), self.s_config(),
+                    self.s_engineering(), self.s_docs(), self.s_jira(), self.s_glossary(), self.s_questions(),
                     self.s_repos(), self.s_method()]
         counts = {"landscape": len(self.items("systems")), "capabilities": len(self.items("capabilities")), "processes": len(self.items("processes")),
                   "screens": len(self.items("screens")), "roles": len(self.items("roles")), "rules": len(self.items("rules")), "data": len(self.items("entities")),
                   "integrations": len(self.items("integrations")), "apis": len(self.items("apis")), "jobs": len(self.items("jobs")) + len(self.items("reports")),
                   "config": len(self.items("configs")), "docs": len(self.items("doc_claims")), "jira": len(self.items("jira")), "glossary": len(self.items("glossary")),
-                  "questions": len(self.items("questions")), "repos": len(self.meta.get("repos", []))}
+                  "questions": len(self.items("questions")), "repos": len(self.meta.get("repos", [])), "context": len(self.items("contexts")),
+                  "lifecycles": len(self.items("state_machines")) + len(self.items("findings")), "cloud": len(self.items("resources")),
+                  "engineering": len(((self.kb.get("context") or {}).get("engineering") or {}).get("hotspots") or [])}
         nav, group = [], None
         for sid, title, grp, level in SECTIONS:
             if grp != group:

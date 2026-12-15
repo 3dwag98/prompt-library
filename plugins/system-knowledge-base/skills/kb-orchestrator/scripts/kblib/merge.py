@@ -21,9 +21,11 @@ from .common import (
 from .scanner import load_facts
 from .schema import CODE_EVIDENCE, DOC_EVIDENCE, PHASES, validate_output
 
-PHASE_RANK = {"scan": 0, "census": 1, "code": 2, "integration": 3, "docs": 4, "jira": 4, "capability": 5, "process": 6, "verify": 7}
+PHASE_RANK = {"scan": 0, "census": 1, "code": 2, "integration": 3, "docs": 4, "jira": 4, "capability": 5, "process": 6, "lifecycle": 7, "context": 8,
+              "verify": 9}
 EVIDENCE_LIST_FIELDS = {"evidence"}
-UNION_LIST_FIELDS = {"tags", "systems", "actors", "roles", "consumers", "producers", "aliases", "synonyms", "code_identifiers", "users", "tech_stack"}
+UNION_LIST_FIELDS = {"tags", "systems", "actors", "roles", "consumers", "producers", "aliases", "synonyms", "code_identifiers", "users", "tech_stack",
+                     "invariants", "conventions", "capabilities", "owned_data"}
 
 
 def _ev_from_fact(f, kind=None):
@@ -113,7 +115,9 @@ def baseline(ws, kb):
             "loc": (prof.get("totals") or {}).get("loc"), "files": (prof.get("totals") or {}).get("files"),
             "commit": (prof.get("git") or {}).get("commit"), "remote": (prof.get("git") or {}).get("remote"),
             "status": "CONFIRMED",
-            "evidence": [{"type": "code", "repo": r["name"], "path": m["path"], "lines": [1, 1], "note": "build manifest"} for m in prof.get("manifests", [])[:3]],
+            "evidence": [{"type": "code", "repo": r["name"], "path": m["path"], "lines": [1, 1], "note": "build manifest"} for m in prof.get("manifests", [])[:3]]
+            or [{"type": "config", "repo": r["name"], "path": d["path"], "lines": [1, 1], "note": "deployment definition (%s)" % d.get("type")}
+                for d in prof.get("deployables", [])[:3] if d.get("path")],
         }, 0, "census")
     for ext in cfg.get("external_systems", []) or []:
         kb.upsert("systems", {"key": ext["name"], "name": ext.get("display_name", ext["name"]), "role": ext.get("role", "external"),
@@ -124,6 +128,20 @@ def baseline(ws, kb):
         d = f["data"]
         cat = f["category"]
         ev = [_ev_from_fact(f)]
+        if isinstance(d.get("infra"), dict) and d["infra"].get("path"):
+            inf = d["infra"]
+            ev.append({"type": "config", "repo": inf["repo"], "path": inf["path"], "lines": [inf["line"], inf["line"]],
+                       "note": "infrastructure definition (%s)" % inf.get("resource", "terraform")})
+        if cat == "dag" and d.get("dag_id"):
+            tasks = d.get("tasks") or []
+            kb.upsert("jobs", {"key": "%s %s" % (f["repo"], d["dag_id"]), "name": d["dag_id"], "system": f["repo"], "schedule": d.get("schedule"),
+                               "schedule_kind": d.get("schedule_kind"), "scheduler": "Airflow", "kind": "pipeline", "dag_id": d["dag_id"],
+                               "does": d.get("description"), "tags": d.get("tags") or [], "datasets": d.get("datasets") or [],
+                               "tasks": [{"task_id": t["task_id"], "operator": t.get("operator"), "callable": t.get("callable"),
+                                          "target": t.get("target") or {}, "outlets": t.get("outlets") or [], "line": t.get("line")} for t in tasks],
+                               "task_edges": d.get("edges") or [], "catchup": d.get("catchup"), "retries": d.get("retries"),
+                               "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+            continue
         if cat == "endpoint" and d.get("path") is not None:
             meth = (d.get("method") or "ANY").upper()
             kb.upsert("apis", {"key": "%s %s %s" % (f["repo"], meth, d.get("path") or "/"), "name": "%s %s" % (meth, d.get("path") or "/"),
@@ -142,7 +160,8 @@ def baseline(ws, kb):
         elif cat == "job":
             name = d.get("name") or d.get("handler") or d.get("schedule") or f["path"].rsplit("/", 1)[-1]
             kb.upsert("jobs", {"key": "%s %s" % (f["repo"], name), "name": name, "system": f["repo"], "schedule": d.get("schedule"),
-                               "scheduler": d.get("scheduler"), "handler": d.get("handler"), "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+                               "scheduler": d.get("scheduler"), "handler": d.get("handler"), "does": d.get("description"),
+                               "status": "CONFIRMED", "evidence": ev}, 0, "scan")
         elif cat in ("data_entity", "data_table"):
             table = d.get("table")
             name = d.get("name") or table
@@ -205,10 +224,17 @@ def baseline(ws, kb):
             "key": key, "name": "%s \u2192 %s: %s" % (frm.replace("ext:", ""), to.replace("ext:", ""), label), "from": frm, "to": to, "kind": l["kind"], "channel": l.get("channel"),
             "broker": l.get("broker"), "method": l.get("method"), "path": l.get("path"), "match": l["match"], "confidence": l["confidence"],
             "table": l.get("table"), "database": l.get("database"), "file": l.get("file") or l.get("location"),
-            "via_system": l.get("via_system"), "status": status, "evidence": evs(l.get("from_facts")) + evs(l.get("to_facts")) + evs(l.get("via_facts")),
+            "via_system": l.get("via_system"), "status": status,
+            "evidence": evs(l.get("from_facts")) + evs(l.get("to_facts")) + evs(l.get("via_facts")) + [
+                {"type": "config", "repo": x["repo"], "path": x["path"], "lines": [x["line"], x["line"]], "note": "infrastructure wiring"}
+                for x in (l.get("infra_evidence") or [])],
+            "wiring": l.get("wiring"), "resource": l.get("resource"), "target_resource": l.get("target_resource"), "service": l.get("service"),
+            "mode": l.get("mode"), "sync": l.get("sync"), "filter": l.get("filter"), "dag_from": l.get("dag_from"), "dag_to": l.get("dag_to"),
+            "dependency": l.get("dependency"), "same_system": l.get("same_system"),
             "reasoning": "Matched by %s (%s confidence) during cross-repository stitching." % (l["match"], l["confidence"]) if status == "INFERRED" else None,
             "candidates": l.get("candidates"), "stitch_link": l["id"],
         }, 0, "stitch")
+    _cloud_resources(ws, kb, fact_by_id)
     docs = (read_json(ws.p("docs", "index.json"), {}) or {}).get("documents", [])
     for d in docs:
         kb.upsert("documents", {"id": d["id"], "key": d["id"], "name": d["title"], "type": d.get("type"), "authority": d.get("authority"),
@@ -224,6 +250,52 @@ def baseline(ws, kb):
                            "fix_versions": it.get("fix_versions"), "created": it.get("created"), "resolved": it.get("resolved"),
                            "code_repos": sorted(tr.get("repos", {})), "code_dirs": tr.get("dirs", [])[:10], "commits": tr.get("commits", 0)}, 0, "ingest")
     return facts
+
+
+def _cloud_resources(ws, kb, fact_by_id):
+    """Terraform registry -> `resources` collection; compute resources also become components of the system they run."""
+    from .infra import WIRING_TYPES
+    reg = read_json(ws.p("stitch", "infra.json"), {}) or {}
+    res = {r["address"]: r for r in reg.get("resources", [])}
+    wiring = defaultdict(list)
+    for e in reg.get("edges", []):
+        a, b = res.get(e["from"]), res.get(e["to"])
+        other_b = b["name"] if b else e["to"].replace("external:", "")
+        wiring[e["from"]].append({"direction": "out", "kind": e["kind"], "other": other_b, "other_address": e["to"], "detail": e.get("detail"),
+                                  "system": (b or {}).get("system")})
+        if a:
+            wiring[e["to"]].append({"direction": "in", "kind": e["kind"], "other": a["name"], "other_address": e["from"], "detail": e.get("detail"),
+                                    "system": a.get("system")})
+    handlers = {}
+    for f in fact_by_id.values():
+        if f["category"] == "lambda_handler":
+            handlers.setdefault((f["repo"], f["path"]), f)
+    for r in reg.get("resources", []):
+        if r["type"] in WIRING_TYPES:
+            continue
+        ev = [{"type": "config", "repo": r["repo"], "path": r["file"], "lines": [r["line"], max(r["line"], r.get("end_line") or r["line"])],
+               "note": "terraform %s" % r["address"]}]
+        env = [{"name": k, "target": (res.get(v["ref"]) or {}).get("name") or v.get("ref") if v.get("ref") else v.get("value"),
+                "resource": v.get("ref")} for k, v in sorted((r.get("env") or {}).items())]
+        item = {"key": "%s %s" % (r["repo"], r["address"]), "name": r["name"], "service": r["service"], "kind": r["kind"], "type": r["type"],
+                "address": r["address"], "defined_in": r["repo"], "system": r.get("system"), "runs_systems": r.get("runs_systems"),
+                "map_confidence": r.get("map_confidence"), "map_reason": r.get("map_reason"), "handler_file": r.get("handler_file"),
+                "attrs": r.get("attrs") or {}, "env_bindings": env, "wiring": wiring.get(r["address"], []), "module": r.get("module"),
+                "status": "CONFIRMED", "evidence": ev}
+        kb.upsert("resources", item, 0, "stitch")
+        if r.get("system") and r["service"] in ("lambda", "ecs", "batch", "glue", "airflow"):
+            cev = list(ev)
+            h = handlers.get((r["system"], r.get("handler_file")))
+            if h:
+                cev.append(_ev_from_fact(h))
+            kb.upsert("components", {"key": "%s %s" % (r["system"], r["name"]), "name": r["name"], "system": r["system"],
+                                     "kind": {"lambda": "serverless function", "ecs": "container service", "batch": "batch job", "glue": "Glue job",
+                                              "airflow": "Airflow environment"}[r["service"]] if r["type"] != "aws_ecs_task_definition" else "container task",
+                                     "handler": (r.get("package") or {}).get("handler"), "image": ", ".join((r.get("package") or {}).get("images") or []) or None,
+                                     "resource": r["address"], "deployed_by": r["repo"], "map_confidence": r.get("map_confidence"),
+                                     "status": "CONFIRMED" if r.get("map_confidence") == "high" else "INFERRED",
+                                     "reasoning": None if r.get("map_confidence") == "high" else "Mapped to the repository because %s." % (r.get("map_reason") or "of naming"),
+                                     "evidence": cev}, 0, "stitch")
 
 
 # --------------------------------------------------------------------------
@@ -580,6 +652,15 @@ def finalize(kb):
                 e["steps"] = sorted(e.get("steps", []) or [], key=lambda s: (s.get("n") if isinstance(s.get("n"), (int, float)) else 999))
 
 
+def _context_extras(ws):
+    """Deterministic estate-level views carried into the KB: data-store register, DAG graph, cloud summary, engineering insights."""
+    st = read_json(ws.p("stitch", "links.json"), {}) or {}
+    reg = read_json(ws.p("stitch", "infra.json"), {}) or {}
+    ins = read_json(ws.p("insights", "insights.json"), {}) or {}
+    return {"data_stores": st.get("data_stores", []), "dag_graph": st.get("dag_graph", {"nodes": [], "edges": []}),
+            "cloud": dict(st.get("cloud") or {}, edges=reg.get("edges", [])), "engineering": ins}
+
+
 def run_merge(ws):
     kb = KB()
     facts = baseline(ws, kb)
@@ -618,6 +699,7 @@ def run_merge(ws):
             "audience": cfg.get("audience", "Product Owners and Subject-Matter Experts"),
         },
         "narrative": narratives,
+        "context": _context_extras(ws),
     }
     for coll in COLLECTIONS:
         out[coll] = sorted(kb.c[coll].values(), key=lambda e: e["id"])

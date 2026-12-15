@@ -122,8 +122,8 @@ def cmd_init(ws, args):
 # progress
 # --------------------------------------------------------------------------
 
-PHASE_ORDER = ["init", "census", "scan", "stitch", "ingest-docs", "ingest-jira", "git-trace", "code", "integration", "docs", "jira",
-               "capability", "process", "verify", "narrative", "merge", "validate", "report"]
+PHASE_ORDER = ["init", "census", "scan", "stitch", "ingest-docs", "ingest-jira", "git-trace", "insights", "code", "integration", "docs", "jira",
+               "capability", "process", "lifecycle", "context", "verify", "narrative", "merge", "validate", "report"]
 
 
 def write_progress(ws):
@@ -190,6 +190,12 @@ def cmd_ingest_jira(ws, args):
 def cmd_git_trace(ws, args):
     from kblib.gittrace import run_git_trace
     run_git_trace(ws)
+    write_progress(ws)
+
+
+def cmd_insights(ws, args):
+    from kblib.insights import run_insights
+    run_insights(ws)
     write_progress(ws)
 
 
@@ -379,7 +385,7 @@ def main(argv=None):
         p.add_argument("--repos", help="comma separated subset")
         if name == "scan":
             p.add_argument("--jobs", type=int, default=None)
-    for name in ("stitch", "ingest-docs", "ingest-jira", "git-trace", "merge", "validate", "status"):
+    for name in ("stitch", "ingest-docs", "ingest-jira", "git-trace", "insights", "merge", "validate", "status"):
         sub.add_parser(name)
     p = sub.add_parser("plan")
     p.add_argument("--phase", required=True)
@@ -427,7 +433,7 @@ def main(argv=None):
     ws = Workspace(args.workspace or os.environ.get("KB_WORKSPACE") or os.getcwd())
     handler = {
         "init": cmd_init, "census": cmd_census, "scan": cmd_scan, "stitch": cmd_stitch, "ingest-docs": cmd_ingest_docs,
-        "ingest-jira": cmd_ingest_jira, "git-trace": cmd_git_trace, "plan": cmd_plan, "next": cmd_next, "check": cmd_check,
+        "ingest-jira": cmd_ingest_jira, "git-trace": cmd_git_trace, "insights": cmd_insights, "plan": cmd_plan, "next": cmd_next, "check": cmd_check,
         "merge": cmd_merge, "validate": cmd_validate, "report": cmd_report, "status": cmd_status, "facts": cmd_facts,
         "search": cmd_search, "kb": cmd_kb,
     }[args.cmd]

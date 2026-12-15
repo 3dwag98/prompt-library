@@ -106,6 +106,8 @@ FRAMEWORK_SIGNATURES = [
     ("Kafka (Python)", "python", r"(?i)kafka-python|confluent-kafka|aiokafka"),
     ("boto3 (AWS)", "python", r"(?i)boto3"),
     ("Airflow", "python", r"(?i)apache-airflow"),
+    ("PySpark", "python", r"(?i)\bpyspark\b"),
+    ("AWS Glue libraries", "python", r"(?i)aws-glue-libs|awsglue"),
     ("APScheduler", "python", r"(?i)apscheduler"),
     ("pandas", "python", r"(?i)\bpandas\b"),
     ("zeep (SOAP)", "python", r"(?i)\bzeep\b"),
@@ -171,7 +173,9 @@ ENTRY_MARKERS = [
     ("FastAPI app", re.compile(r"=\s*FastAPI\s*\(")),
     ("Django project", re.compile(r"DJANGO_SETTINGS_MODULE")),
     ("Celery app", re.compile(r"=\s*Celery\s*\(")),
-    ("AWS Lambda handler", re.compile(r"exports\.handler\s*=|def\s+lambda_handler\s*\(|implements\s+RequestHandler<")),
+    ("AWS Lambda handler", re.compile(r"exports\.handler\s*=|def\s+lambda_handler\s*\(|implements\s+RequestHandler<|^def\s+\w+\s*\(\s*_?event\b[^,)]*,\s*_?context\b", re.M)),
+    ("Airflow DAG", re.compile(r"(?:\bwith\s+|=\s*)(?:models\.)?DAG\s*\(|^@dag\b", re.M)),
+    ("Spark / Glue job", re.compile(r"GlueContext\s*\(|SparkSession\.builder|from\s+awsglue\b")),
     ("Flutter app", re.compile(r"\brunApp\s*\(")),
     ("React Native app", re.compile(r"AppRegistry\.registerComponent")),
     ("Rails application", re.compile(r"class\s+Application\s*<\s*Rails::Application")),
@@ -531,9 +535,19 @@ def infer_repo_type(frameworks, languages, entry_points, deployables, ui_templat
         if batch:
             reasons.append("also declares batch/scheduler: %s" % ", ".join(sorted(batch)))
         return "backend-service", reasons
+    entry_types = {e["type"] for e in entry_points}
+    if "Airflow DAG" in entry_types or "Airflow" in fw:
+        reasons.append("Airflow DAG definitions (scheduled data pipelines)")
+        return "data-pipeline", reasons
     if batch:
         reasons.append("batch / scheduler framework: %s" % ", ".join(sorted(batch)))
         return "batch-worker", reasons
+    if "Spark / Glue job" in entry_types:
+        reasons.append("Spark / Glue job scripts")
+        return "data-pipeline", reasons
+    if entry_types == {"AWS Lambda handler"} and not any(d.get("type") in ("kubernetes", "helm", "docker-compose") for d in deployables):
+        reasons.append("serverless function handlers only (no long-running server)")
+        return "serverless-functions", reasons
     if code_loc and langs.get("sql", 0) > 0.6 * code_loc:
         reasons.append("SQL is %d of %d source lines" % (langs.get("sql", 0), code_loc))
         return "database", reasons

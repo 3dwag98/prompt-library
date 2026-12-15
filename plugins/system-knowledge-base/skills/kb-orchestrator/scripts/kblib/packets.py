@@ -36,6 +36,9 @@ BRIEFS = {
     "jira": SKILLS_ROOT / "kb-docs-ingestion" / "references" / "jira-analyst-brief.md",
     "capability": SKILLS_ROOT / "kb-functional-synthesis" / "references" / "domain-analyst-brief.md",
     "process": SKILLS_ROOT / "kb-functional-synthesis" / "references" / "process-tracer-brief.md",
+    "lifecycle": SKILLS_ROOT / "kb-lifecycle-audit" / "references" / "lifecycle-auditor-brief.md",
+    "context": SKILLS_ROOT / "kb-context-map" / "references" / "context-mapper-brief.md",
+    "context-guide": SKILLS_ROOT / "kb-context-map" / "references" / "system-guide-brief.md",
     "verify": SKILLS_ROOT / "kb-verification" / "references" / "verifier-brief.md",
     "narrative": SKILLS_ROOT / "kb-html-report" / "references" / "narrative-writer-brief.md",
 }
@@ -48,7 +51,7 @@ DEPTH_TARGET_LOC = {"quick": 40000, "standard": 15000, "deep": 6000}
 TYPE_PRIORITY = {
     "infrastructure": 0, "api-gateway": 1, "frontend-web-app": 2, "full-stack-application": 2, "mobile-app": 2,
     "server-rendered-web-app": 3, "backend-service": 3, "application": 3, "mainframe-application": 3,
-    "batch-worker": 4, "database": 4, "library": 5, "documentation-or-config": 6,
+    "serverless-functions": 3, "batch-worker": 4, "data-pipeline": 4, "database": 4, "library": 5, "documentation-or-config": 6,
 }
 ROLE_PRIORITY = {"core": 0, "adjacent": 1, "upstream": 2, "downstream": 2, "shared-library": 3, "infrastructure": 3}
 
@@ -56,8 +59,8 @@ ANALYSABLE_KINDS = {"source", "manifest", "contract", "deploy", "migration", "i1
 NON_CODE_LANGS = {"markdown", "rst", "asciidoc", "text", "csv", "other", "css", "notebook"}
 
 
-def _packet_md(ws, phase, pid, title, sections, out_path):
-    brief = BRIEFS[phase]
+def _packet_md(ws, phase, pid, title, sections, out_path, brief_key=None):
+    brief = BRIEFS[brief_key or phase]
     lines = [
         "# Work packet %s - %s" % (pid, title), "",
         "| Field | Value |", "|---|---|",
@@ -444,8 +447,8 @@ def plan_verify(ws, per_packet=25):
     # (machine extracted, not yet stated by an analyst) are skipped except integrations
     cap = int((ws.config() or {}).get("verify_max_targets") or 400)
     order = {"CONFLICT": 0, "INFERRED": 1, "DOC_ONLY": 2, "CORROBORATED": 3, "CONFIRMED": 4, "UNRESOLVED": 5}
-    coll_rank = {c: i for i, c in enumerate(("processes", "rules", "integrations", "state_machines", "doc_claims", "jobs", "capabilities",
-                                               "screens", "entities", "apis"))}
+    coll_rank = {c: i for i, c in enumerate(("findings", "processes", "rules", "integrations", "state_machines", "contexts", "doc_claims", "jobs",
+                                               "capabilities", "screens", "entities", "apis", "decisions"))}
     targets = []
     for coll in coll_rank:
         for e in kb.get(coll, []):
@@ -506,9 +509,170 @@ def plan_narrative(ws):
     return _register(ws, "narrative", packets)
 
 
+def _facts_by_repo(ws, categories):
+    from .scanner import load_facts
+    out = {}
+    for f in load_facts(ws, categories=categories):
+        out.setdefault(f["repo"], []).append(f)
+    return out
+
+
+def _analysable_systems(ws, kb):
+    census = {c["name"]: c for c in (read_json(ws.p("census", "census.json"), {}) or {}).get("repos", [])}
+    out = []
+    for r in ws.repos():
+        if r.get("role") == "external":
+            continue
+        c = census.get(r["name"], {})
+        if c.get("type") in ("documentation-or-config",):
+            continue
+        out.append(r)
+    return out
+
+
+def plan_lifecycle(ws, max_files=40):
+    """One packet per system that shows lifecycle signals; large systems are split by module."""
+    kb = read_json(ws.p("kb", "kb.json"), {}) or {}
+    ins = read_json(ws.p("insights", "insights.json"), {}) or {}
+    facts = _facts_by_repo(ws, {"status_transition", "status_enum", "state_signal", "job", "dag", "message_consumer", "lambda_handler"})
+    sms = {}
+    for sm in kb.get("state_machines", []):
+        sms.setdefault(sm.get("system"), []).append(sm)
+    hot = {}
+    for h in ins.get("hotspots", []):
+        hot.setdefault(h["repo"], []).append(h)
+    packets = []
+    for r in _analysable_systems(ws, kb):
+        fs = facts.get(r["name"], [])
+        writes = [f for f in fs if f["category"] == "status_transition" or (f["category"] == "state_signal" and f["data"].get("kind") == "status write")]
+        if not (writes or sms.get(r["name"]) or [f for f in fs if f["category"] == "status_enum"]):
+            continue
+        files = sorted({f["path"] for f in fs})
+        chunks = [files[i:i + max_files] for i in range(0, len(files), max_files)] or [[]]
+        for ci, chunk in enumerate(chunks):
+            pid = "lifecycle-%s" % r["name"] if len(chunks) == 1 else "lifecycle-%s-%02d" % (r["name"], ci + 1)
+            out = ws.p("raw", "lifecycle", pid + ".json")
+            in_chunk = [f for f in fs if f["path"] in set(chunk)]
+            sm_lines = "\n".join("* `%s` %s - states: %s; transitions known: %d" % (sm["id"], sm.get("name"), ", ".join(map(str, sm.get("states") or []))[:200],
+                                                                                    len(sm.get("transitions") or [])) for sm in sms.get(r["name"], [])) or "none recorded yet"
+            by_file = {}
+            for f in in_chunk:
+                if f["category"] == "state_signal":
+                    by_file.setdefault(f["path"], []).append("%s x%s (lines %s)" % (f["data"]["kind"], f["data"].get("count"), ",".join(map(str, f["data"].get("lines", [])[:6]))))
+                elif f["category"] == "status_transition":
+                    by_file.setdefault(f["path"], []).append("sets %s=%s at line %d" % (f["data"].get("target"), f["data"].get("value"), f["line"]))
+                elif f["category"] == "status_enum":
+                    by_file.setdefault(f["path"], []).append("enum %s {%s} at line %d" % (f["data"].get("name"), ", ".join(f["data"].get("values", [])[:12]), f["line"]))
+            sig = "\n".join("* `%s`: %s" % (p, "; ".join(v[:8])) for p, v in sorted(by_file.items())) or "none"
+            execs = "\n".join("* %s `%s:%d` %s" % (f["category"], f["path"], f["line"], (f["data"].get("name") or f["data"].get("dag_id") or f["data"].get("channel")
+                                                                                         or f["data"].get("function") or "")) for f in in_chunk
+                               if f["category"] in ("job", "dag", "message_consumer", "lambda_handler"))[:4000] or "none"
+            hs = "\n".join("* `%s` score %s - commits %s, facts %s, signals %s%s" % (h["path"], h["score"], h["commits"], h["facts"], h["signals"],
+                                                                                 "" if h.get("has_test") else ", no named test")
+                            for h in hot.get(r["name"], [])[:12] if not chunk or h["path"] in set(chunk)) or "none"
+            body = [
+                ("System", "`%s` (repository path in `%s`). Role: %s." % (r["name"], ws.p("state.json"), r.get("role"))),
+                ("Known state machines", sm_lines),
+                ("State signals by file (leads, not findings)", sig),
+                ("Executors that move state (jobs, consumers, handlers, pipeline tasks)", execs),
+                ("Hotspots in this system", hs),
+                ("Inputs", "Knowledge base `%s`, stitched links `%s`, insights `%s`." % (ws.p("kb", "kb.json"), ws.p("stitch", "links.json"),
+                                                                                           ws.p("insights", "insights.json"))),
+                ("Task", "Find every lifecycle in this slice - explicit or implicit (status fields, flag clusters, nullable timestamps, retries/leases, "
+                         "timers, pipeline runs, UI flows) - and audit it with the bug taxonomy in the brief. Output enriched `state_machines` and "
+                         "`findings`, plus `questions` for anything you could not confirm. Read the cited files; cite only lines you read."),
+            ]
+            md = _packet_md(ws, "lifecycle", pid, "Lifecycle audit of %s" % r["name"], body, out)
+            path = ws.p("packets", "lifecycle", pid + ".md")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(md, encoding="utf-8")
+            packets.append({"id": pid, "title": "Lifecycles in %s" % r["name"], "brief": str(path), "output": str(out), "size": len(chunk),
+                            "fingerprint": "%s|%d|%d" % ("|".join(chunk), len(writes), len(sms.get(r["name"], [])))})
+    return _register(ws, "lifecycle", packets)
+
+
+def plan_context(ws):
+    """One estate-wide context-map packet, plus one engineering-guide packet per system with code."""
+    kb = read_json(ws.p("kb", "kb.json"), {}) or {}
+    ins = read_json(ws.p("insights", "insights.json"), {}) or {}
+    st = read_json(ws.p("stitch", "links.json"), {}) or {}
+    packets = []
+    systems = kb.get("systems", [])
+    pairs = {}
+    for i in kb.get("integrations", []):
+        k = (i.get("from"), i.get("to"))
+        pairs.setdefault(k, set()).add(i.get("kind"))
+    sys_lines = "\n".join("* `%s` %s - role %s, kind %s%s" % (s["key"], s.get("name"), s.get("role"), s.get("kind"),
+                                                            (" - " + (s.get("business_purpose") or s.get("description") or "")[:160]) if (s.get("business_purpose") or s.get("description")) else "")
+                          for s in systems)
+    pair_lines = "\n".join("* %s -> %s: %s" % (a, b, ", ".join(sorted(x for x in k if x))) for (a, b), k in sorted(pairs.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))))
+    store_lines = "\n".join("* %s `%s` - owner %s (%s); writers %s; readers %s" % (d["kind"], d["name"], d.get("owner"), d.get("owner_reason"),
+                                                                              ", ".join(d["writers"]) or "-", ", ".join(d["readers"]) or "-") for d in st.get("data_stores", []))
+    sm_lines = "\n".join("* `%s` %s (system %s): states %s" % (sm["id"], sm.get("name"), sm.get("system"), ", ".join(map(str, sm.get("states") or []))[:160])
+                         for sm in kb.get("state_machines", [])) or "none"
+    caps = "\n".join("* `%s` %s - systems %s" % (c["id"], c.get("name"), ", ".join(c.get("systems") or [])) for c in kb.get("capabilities", [])) or "none yet"
+    dag_lines = "\n".join("* %s -> %s (%s%s)" % (e["from"], e["to"], e["kind"], ", " + e["dataset"] if e.get("dataset") else "") for e in (st.get("dag_graph") or {}).get("edges", [])) or "none"
+    out = ws.p("raw", "context", "context-map.json")
+    body = [
+        ("Systems", sys_lines or "none"),
+        ("Who talks to whom (integration kinds)", pair_lines or "none"),
+        ("Data stores: writers, readers and machine-derived owner", store_lines or "none"),
+        ("Capabilities", caps),
+        ("Lifecycles found so far", sm_lines),
+        ("Pipeline (DAG) dependencies", dag_lines),
+        ("Inputs", "Knowledge base `%s`, stitched links `%s` (also `data_stores`, `dag_graph`), cloud registry `%s`, insights `%s`." % (
+            ws.p("kb", "kb.json"), ws.p("stitch", "links.json"), ws.p("stitch", "infra.json"), ws.p("insights", "insights.json"))),
+        ("Task", "Draw the context map of the estate: bounded contexts (business domains, each owning systems, capabilities and data), the relation "
+                 "between every pair of contexts that interact (pattern, direction, coupling, the integrations that carry it), data ownership "
+                 "(confirm or correct the machine-derived owner; flag every store written by more than one context), lifecycles that span systems "
+                 "(as `distributed` state machines with parts) checked against the distributed checklist, and estate-level decisions. "
+                 "Output `contexts`, `state_machines`, `findings`, `decisions`, `anomalies` and `questions`."),
+    ]
+    md = _packet_md(ws, "context", "context-map", "Context map of the estate", body, out)
+    path = ws.p("packets", "context", "context-map.md")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(md, encoding="utf-8")
+    packets.append({"id": "context-map", "title": "Context map", "brief": str(path), "output": str(out), "size": len(systems),
+                    "fingerprint": "%d|%d|%d" % (len(systems), len(kb.get("integrations", [])), len(kb.get("state_machines", [])))})
+    for r in _analysable_systems(ws, kb):
+        ri = (ins.get("repos") or {}).get(r["name"], {})
+        if not ri.get("source_files") and not [x for x in kb.get("resources", []) if x.get("defined_in") == r["name"]]:
+            continue
+        pid = "guide-%s" % r["name"]
+        out = ws.p("raw", "context", pid + ".json")
+        prof = read_json(ws.p("census", "repos", r["name"] + ".json"), {}) or {}
+        facts_line = "frameworks: %s; entry points: %s; build files: %s; scripts: %s" % (
+            ", ".join(prof.get("frameworks", [])[:12]) or "-", ", ".join("%s (%s)" % (e["type"], e.get("path")) for e in prof.get("entry_points", [])[:6]) or "-",
+            ", ".join(m["path"] for m in prof.get("manifests", [])[:6]) or "-", ", ".join(sorted((prof.get("npm_scripts") or {}).keys())[:12]) or "-")
+        eng = "start here: %s\nmodules: %s\nmodule cycles: %s\ntests: %s test files for %s source files (frameworks %s; %s%% of source files have a test named after them)\n" \
+              "untested important files: %s\nmost changed (last %s days): %s" % (
+                  ", ".join(x["path"] for x in ri.get("start_here", [])[:8]) or "-", ", ".join(m["name"] for m in ri.get("modules", [])[:12]) or "-",
+                  ri.get("module_cycles") or "none", ri.get("test_files"), ri.get("source_files"), ", ".join(ri.get("test_frameworks") or []) or "-",
+                  int(100 * (ri.get("named_test_ratio") or 0)), ", ".join(ri.get("untested_important") or []) or "-", ins.get("window_days"),
+                  ", ".join("%s (%d)" % (c["path"], c["commits"]) for c in ri.get("churn_top", [])[:6]) or "-")
+        body = [
+            ("System", "`%s` - role %s. Repository path in `%s`." % (r["name"], r.get("role"), ws.p("state.json"))),
+            ("Profile", facts_line),
+            ("Engineering signals", eng),
+            ("Inputs", "Knowledge base `%s` (this system's APIs, jobs, entities, lifecycles, findings, components, resources), insights `%s`." % (
+                ws.p("kb", "kb.json"), ws.p("insights", "insights.json"))),
+            ("Task", "Write the engineering guide for this system as an update to its `systems` entity: observed conventions, how to add a feature, "
+                     "definition of done, review checklist, pitfalls, extension points, test landscape and commands, operations runbooks "
+                     "(symptom -> read-only checks -> likely causes -> action). Add inferred `decisions` (ADRs) a change could violate, "
+                     "`anomalies` (tech debt) and `questions`. Commands are read from build files and documented, never run."),
+        ]
+        md = _packet_md(ws, "context", pid, "Engineering guide for %s" % r["name"], body, out, brief_key="context-guide")
+        path = ws.p("packets", "context", pid + ".md")
+        path.write_text(md, encoding="utf-8")
+        packets.append({"id": pid, "title": "Guide %s" % r["name"], "brief": str(path), "output": str(out), "size": ri.get("source_files") or 0,
+                        "fingerprint": "%s|%s|%s" % (ri.get("source_files"), ri.get("test_files"), len(ri.get("start_here", [])))})
+    return _register(ws, "context", packets)
+
+
 PLANNERS = {
     "census": plan_census, "code": plan_code, "integration": plan_integration, "docs": plan_docs, "jira": plan_jira,
-    "capability": plan_capability, "process": plan_process, "verify": plan_verify, "narrative": plan_narrative,
+    "capability": plan_capability, "process": plan_process, "lifecycle": plan_lifecycle, "context": plan_context, "verify": plan_verify,
+    "narrative": plan_narrative,
 }
 
 

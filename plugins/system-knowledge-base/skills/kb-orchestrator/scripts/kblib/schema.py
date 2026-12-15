@@ -9,7 +9,7 @@ import os
 
 from .common import COLLECTIONS, STATUSES
 
-PHASES = ["census", "code", "integration", "docs", "jira", "capability", "process", "verify", "narrative"]
+PHASES = ["census", "code", "integration", "docs", "jira", "capability", "process", "lifecycle", "context", "verify", "narrative"]
 EVIDENCE_TYPES = {"code", "config", "contract", "sql", "doc", "jira", "git", "stitch"}
 CODE_EVIDENCE = {"code", "config", "contract", "sql", "stitch"}
 DOC_EVIDENCE = {"doc", "jira"}
@@ -36,8 +36,13 @@ REQUIRED = {
     "jira": ["key"],
     "questions": ["key", "question"],
     "anomalies": ["key", "description"],
+    "resources": ["key", "name"],
+    "contexts": ["key", "name"],
+    "findings": ["key", "name", "label"],
+    "decisions": ["key", "name"],
 }
 NO_STATUS_NEEDED = {"documents", "jira", "questions", "anomalies", "glossary"}
+FINDING_LABELS = {"confirmed", "likely", "smell"}
 
 
 def _check_evidence(ev, where, errors, warnings):
@@ -129,6 +134,22 @@ def validate_output(data, expected_phase=None):
                 warnings.append("%s: CONFLICT should explain the disagreement in 'conflict'" % where)
             if coll not in NO_STATUS_NEEDED and not it.get("evidence") and st not in ("UNRESOLVED",) and coll != "processes":
                 errors.append("%s: no evidence" % where)
+            if coll == "findings":
+                if str(it.get("label") or "").lower() not in FINDING_LABELS:
+                    errors.append("%s: label must be confirmed|likely|smell" % where)
+                if str(it.get("label") or "").lower() in ("confirmed", "likely") and not it.get("sequence"):
+                    errors.append("%s: confirmed/likely findings need a 'sequence' of steps, each citing code" % where)
+                if str(it.get("label") or "").lower() == "likely" and not it.get("unverified_step"):
+                    warnings.append("%s: a likely finding should name its 'unverified_step'" % where)
+                for j, stp in enumerate(it.get("sequence") or []):
+                    if isinstance(stp, dict) and stp.get("evidence"):
+                        kinds |= _check_evidence(stp["evidence"], "%s sequence %d" % (where, j + 1), errors, warnings)
+            if coll == "state_machines":
+                for j, tr in enumerate(it.get("transitions") or []):
+                    if not isinstance(tr, dict) or "to" not in tr:
+                        errors.append("%s: transitions[%d] needs at least 'to'" % (where, j))
+                    elif tr.get("evidence"):
+                        _check_evidence(tr["evidence"], "%s transition %d" % (where, j + 1), errors, warnings)
             if coll == "questions" and it.get("priority") not in (None, "high", "medium", "low"):
                 errors.append("%s: priority must be high|medium|low" % where)
     for i, v in enumerate(data.get("verdicts", []) or []):

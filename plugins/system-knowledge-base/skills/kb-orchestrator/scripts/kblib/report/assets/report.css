@@ -222,6 +222,29 @@ table.mini.wide td { padding: 8px; }
 .matrix td.mx { text-align: center; color: var(--core); width: 34px; }
 .matrix th.rot { height: 130px; white-space: nowrap; vertical-align: bottom; padding: 4px; }
 .matrix th.rot span { writing-mode: vertical-rl; transform: rotate(180deg); font-weight: 600; font-size: 12px; }
+.matrix td.mx.own { font-weight: 700; color: var(--text); background: color-mix(in srgb, var(--core) 16%, transparent); }
+.matrix td.mx.wr { color: var(--text); background: color-mix(in srgb, var(--core) 7%, transparent); }
+.matrix td.mx.rd { color: var(--text-2); }
+.matrix td[data-tip] { cursor: help; }
+.mx-legend { margin-top: 6px; font-size: 12.5px; }
+.chip.warn { border-color: color-mix(in srgb, var(--st-inferred) 70%, transparent); background: color-mix(in srgb, var(--st-inferred) 14%, transparent); color: var(--text); }
+
+/* risk findings: reserved status hues, always with icon + label */
+.fl { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; padding: 1px 9px 1px 6px; border-radius: 999px; white-space: nowrap;
+  color: var(--text); background: color-mix(in srgb, var(--c) 13%, transparent); border: 1px solid color-mix(in srgb, var(--c) 45%, transparent); vertical-align: middle; }
+.fl .bi { display: inline-grid; place-items: center; min-width: 16px; height: 16px; border-radius: 8px; background: var(--c); color: #fff; font-size: 10px; }
+.fl-confirmed { --c: var(--st-conflict); } .fl-likely { --c: var(--st-doc_only); } .fl-smell { --c: var(--st-unresolved); }
+.fl-sum { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 6px 0 14px; }
+ul.inv li { margin: 2px 0; } ul.plain { list-style: none; padding-left: 0; } ul.plain li { margin: 3px 0; }
+
+/* schedule timeline */
+.kbd.timeline { max-width: 100%; height: auto; }
+.kbd.timeline .grid { stroke: var(--line); stroke-width: 1; }
+.kbd.timeline .ax { font-size: 11px; fill: var(--text-3); }
+.kbd.timeline .tl-l { font-size: 12.5px; text-anchor: end; fill: var(--text); }
+.kbd.timeline .tl-row { stroke: var(--line); stroke-dasharray: 2 4; }
+.kbd.timeline .tl-dot { fill: var(--core); stroke: var(--surface); stroke-width: 2; cursor: help; }
+.kbd.timeline .tl-band { fill: color-mix(in srgb, var(--core) 45%, transparent); cursor: help; }
 
 /* capabilities */
 .caps { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-bottom: 18px; }

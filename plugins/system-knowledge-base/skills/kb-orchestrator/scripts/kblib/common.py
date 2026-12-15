@@ -48,6 +48,10 @@ COLLECTIONS = {
     "jira": "JIRA",
     "questions": "Q",
     "anomalies": "ANM",
+    "resources": "RES",
+    "contexts": "CTX",
+    "findings": "FND",
+    "decisions": "ADR",
 }
 
 SYSTEM_ROLES = ["core", "adjacent", "upstream", "downstream", "shared-library", "infrastructure", "external", "unknown"]
@@ -385,7 +389,7 @@ LANG_BY_EXT = {
     ".env": "dotenv", ".proto": "proto", ".graphql": "graphql", ".gql": "graphql", ".avsc": "avro",
     ".feature": "gherkin", ".md": "markdown", ".rst": "rst", ".txt": "text", ".adoc": "asciidoc",
     ".sh": "shell", ".bash": "shell", ".ps1": "powershell", ".bat": "batch", ".cmd": "batch",
-    ".tf": "terraform", ".hcl": "terraform", ".gradle": "gradle", ".cbl": "cobol", ".cob": "cobol",
+    ".tf": "terraform", ".hcl": "terraform", ".tfvars": "terraform", ".gradle": "gradle", ".cbl": "cobol", ".cob": "cobol",
     ".cpy": "cobol", ".jcl": "jcl", ".rpg": "rpg", ".abap": "abap", ".pl": "perl", ".pm": "perl",
     ".r": "r", ".lua": "lua", ".ex": "elixir", ".exs": "elixir", ".erl": "erlang", ".clj": "clojure",
     ".resx": "resx", ".po": "gettext", ".jrxml": "jasper", ".rdl": "rdl", ".bpmn": "bpmn", ".dmn": "dmn",

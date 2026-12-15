@@ -1348,26 +1348,19 @@ def rules_python(ctx):
         for m in re.finditer(r"basic_consume\s*\(([^)]*)\)", t):
             q = re.search(r"queue\s*=\s*([^,)]+)", m.group(1))
             ctx.emit("message_consumer", m.start(), {"broker": "rabbitmq", "channel": ctx.resolve(q.group(1))[0] if q else None}, m.end(), "py.pika-consume")
-    if "boto3" in t:
-        for m in re.finditer(r"\.(send_message|receive_message|publish)\s*\(([^)]*)\)", t):
-            q = re.search(r"(QueueUrl|TopicArn)\s*=\s*([^,)]+)", m.group(2))
-            v = ctx.resolve(q.group(2))[0] if q else None
-            broker = "sns" if (q and q.group(1) == "TopicArn") or m.group(1) == "publish" else "sqs"
-            ch = (v or "").rsplit("/", 1)[-1].rsplit(":", 1)[-1] or v
-            ctx.emit("message_consumer" if m.group(1) == "receive_message" else "message_producer", m.start(), {"broker": broker, "channel": ch}, m.end(), "py.boto-msg")
-        for m in re.finditer(r"\.(upload_file|upload_fileobj|put_object|download_file|get_object)\s*\(([^)]*)\)", t):
-            b = re.search(r"Bucket\s*=\s*([^,)]+)", m.group(2))
-            ctx.emit("file_transfer", m.start(), {"protocol": "s3", "op": m.group(1), "target": ctx.resolve(b.group(1))[0] if b else None}, m.end(), "py.s3")
+    # AWS SDK, Lambda handlers and Airflow DAGs (cloud and data-pipeline rule family)
+    from .rules_cloud import python_cloud
+    python_cloud(ctx)
     # tasks & schedules
+    uses_airflow = bool(re.search(r"\bfrom\s+airflow\b|\bimport\s+airflow\b", t))
     for m in re.finditer(r"@(?:\w+\.)?(task|shared_task)\b(\s*\([^)]*\))?\s*\n\s*def\s+(\w+)", t):
+        if uses_airflow and m.group(0).startswith("@task"):
+            continue  # Airflow TaskFlow task, handled by the DAG rules
         ctx.emit("async_task", m.start(), {"name": m.group(3), "framework": "Celery"}, m.end(), "py.celery-task")
     for m in re.finditer(r"['\"]([\w.\-]+)['\"]\s*:\s*\{\s*['\"]task['\"]\s*:\s*['\"]([\w.]+)['\"]\s*,\s*['\"]schedule['\"]\s*:\s*([^,}]+)", t):
         ctx.emit("job", m.start(), {"name": m.group(1), "handler": m.group(2), "schedule": m.group(3).strip(), "scheduler": "Celery beat"}, m.end(), "py.celery-beat")
     for m in re.finditer(r"(?:add_job|scheduled_job)\s*\(\s*([^,]+)\s*,\s*['\"](cron|interval|date)['\"]([^)]*)\)", t):
         ctx.emit("job", m.start(), {"name": m.group(1).strip()[:60], "schedule": "%s %s" % (m.group(2), m.group(3).strip()[:80]), "scheduler": "APScheduler"}, m.end(), "py.apscheduler")
-    for m in re.finditer(r"DAG\s*\(\s*(?:dag_id\s*=\s*)?['\"]([\w.\-]+)['\"]([^)]*)\)", t):
-        sch = re.search(r"schedule(?:_interval)?\s*=\s*([^,)]+)", m.group(2))
-        ctx.emit("job", m.start(), {"name": m.group(1), "schedule": sch.group(1).strip() if sch else None, "scheduler": "Airflow"}, m.end(), "py.airflow")
     # data
     for m in re.finditer(r"class\s+(\w+)\s*\(\s*(?:models\.Model|[\w.]*Base|db\.Model|SQLModel|Document|DeclarativeBase)[^)]*\)\s*:", t):
         body_end = re.search(r"\n(?=\S)", t[m.end():])
@@ -1835,12 +1828,14 @@ def rules_docker(ctx):
 
 
 def rules_terraform(ctx):
+    """Non-AWS cloud resources only. AWS Terraform is parsed as a whole (variables, locals, modules and wiring)
+    by infra.py during stitching, which produces the cloud resource registry."""
     t = ctx.text
-    for m in re.finditer(r"resource\s+\"(aws_sqs_queue|aws_sns_topic|aws_lambda_function|aws_s3_bucket|aws_cloudwatch_event_rule|aws_api_gateway_resource|aws_db_instance|aws_dynamodb_table|aws_kinesis_stream|aws_msk_cluster|azurerm_servicebus_queue|azurerm_servicebus_topic|azurerm_storage_container|google_pubsub_topic|google_pubsub_subscription|aws_sfn_state_machine|aws_scheduler_schedule)\"\s+\"([\w\-]+)\"\s*\{", t):
+    for m in re.finditer(r"resource\s+\"(azurerm_servicebus_queue|azurerm_servicebus_topic|azurerm_storage_container|azurerm_function_app|azurerm_linux_function_app|google_pubsub_topic|google_pubsub_subscription|google_cloud_scheduler_job|google_cloudfunctions_function|google_cloud_run_service)\"\s+\"([\w\-]+)\"\s*\{", t):
         end = _balanced(t, m.end() - 1, "{", "}")
         body = t[m.end(): end]
         nm = re.search(r"\bname\s*=\s*\"([^\"]+)\"", body)
-        sch = re.search(r"schedule_expression\s*=\s*\"([^\"]+)\"", body)
+        sch = re.search(r"\bschedule(?:_expression)?\s*=\s*\"([^\"]+)\"", body)
         data = {"kind": "terraform:" + m.group(1), "name": nm.group(1) if nm else m.group(2)}
         if sch:
             data["schedule"] = sch.group(1)
@@ -1981,6 +1976,31 @@ def rules_common(ctx):
 TEST_PATH_RE = re.compile(r"(?i)(^|/)(test|tests|__tests__|spec|specs|e2e|it|integration-test|testing)/|(Test|Tests|IT|Spec)\.(java|kt|cs|scala|groovy)$|(\.test|\.spec)\.(js|jsx|ts|tsx|mjs)$|(^|/)test_[\w]+\.py$|_test\.(py|go|rb)$")
 
 
+# Lifecycle signals: where state is written, guarded, retried, de-duplicated or timed. One fact per file and
+# signal kind (with a count), used to rank files for the lifecycle audit; they are leads, not findings.
+STATE_SIGNALS = [
+    ("status write", re.compile(r"\.(?:status|state|phase|stage|step)\s*=(?!=)|\bset(?:Status|State|Phase|Stage)\s*\(|\bupdate\w*\([^)\n]*\b(?:status|state)\s*=|"
+                                r"\bSET\s+(?:status|state)\s*=|[\"'](?:status|state)[\"']\s*:\s*[\"'][A-Za-z_]+[\"']", re.I)),
+    ("lock / version guard", re.compile(r"select_for_update|FOR\s+UPDATE|@Version\b|@Lock\s*\(|optimistic|PESSIMISTIC_|compare_and_set|ConditionExpression|"
+                                        r"SETNX|advisory_lock|with_lock|\block!|RowVersion|ConcurrencyCheck")),
+    ("retry / lease", re.compile(r"@Retryable|\bretr(?:y|ies)\s*[=:(]|max_attempts|maxAttempts|backoff|visibility_timeout|locked_until|\blease\b|heartbeat|"
+                                 r"\battempt(?:s|_count)\b|maxReceiveCount|retry_on", re.I)),
+    ("idempotency", re.compile(r"idempoten|dedup|processed_(?:events|messages)|exactly[ _-]once|\bupsert\b|ON\s+CONFLICT|get_or_create|update_or_create|"
+                               r"attribute_not_exists", re.I)),
+    ("timer / expiry", re.compile(r"setTimeout|setInterval|expires?_at|\bttl\b|@Scheduled|sweeper|reaper|\bdeadline\b|retention", re.I)),
+    ("cancel / compensate", re.compile(r"\b(?:cancel|abort|rollback|compensat|revert)\w*\s*\(", re.I)),
+]
+SIGNAL_LANGS = {"java", "kotlin", "scala", "groovy", "csharp", "javascript", "typescript", "python", "go", "ruby", "php", "sql"}
+
+
+def rules_state_signals(ctx):
+    for kind, rx in STATE_SIGNALS:
+        hits = [m for m in rx.finditer(ctx.text) if not ctx.is_commented(m.start())]
+        if hits:
+            lines = sorted({ctx.line_of(m.start()) for m in hits})
+            ctx.emit("state_signal", hits[0].start(), {"kind": kind, "count": len(hits), "lines": lines[:8]}, hits[0].end(), "state-signal")
+
+
 def run_all(ctx):
     lang = ctx.lang
     rel = ctx.rel
@@ -2019,6 +2039,8 @@ def run_all(ctx):
         rules_docker(ctx)
     elif lang == "terraform":
         rules_terraform(ctx)
+    if lang in SIGNAL_LANGS:
+        rules_state_signals(ctx)
     if lang in ("yaml", "properties", "json", "dotenv"):
         rules_config(ctx)
     if lang in ("yaml", "json", "proto", "graphql", "avro"):
