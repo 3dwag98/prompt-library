@@ -25,9 +25,15 @@ fields and keys). They override anything here that seems to disagree.
 
 ## Method
 
-1. **Orient (5 minutes).** Skim the file list and the candidate facts
-   (`kbtool.py facts --packet <id>`). Note the frameworks. Open entry points,
-   controllers / routes / pages, and configuration first.
+1. **Orient (5 minutes).** Read the packet's orientation map (the
+   definitions in your slice that the rest of the code depends on most), skim
+   the file list and the candidate facts (`kbtool.py facts --packet <id>`).
+   Note the frameworks. Open entry points, controllers / routes / pages,
+   DAG files, Lambda handlers and configuration first. To navigate without
+   reading whole files, use the context toolkit:
+   `ctx.py --workspace <ws> outline <path>`, `search "<words>"`,
+   `callers <name>`, `refs <name>`, `deps <path>` (`ctx.py` is in the
+   `context-toolkit` skill's `scripts/` folder).
 2. **Walk the slice file by file**, in this order where it applies:
    contracts and configuration -> routes, controllers and pages -> services
    and domain logic -> data model and repositories -> jobs, consumers and
@@ -40,6 +46,13 @@ fields and keys). They override anything here that seems to disagree.
 4. **Add what the scanner cannot see** (below). This is the real work.
 5. **Write the output, then run** `kbtool.py check-output <file> --phase code`
    and fix every error.
+
+Python, Airflow and AWS: facts with categories `dag`, `dag_task`,
+`dag_dependency`, `aws_call`, `lambda_handler` and `secret_ref` come from the
+scanner; after stitching, many carry a resolved cloud `resource` (with the
+Terraform line as infrastructure evidence). Confirm the business purpose of
+each DAG and task, and of each handler; describe what a queue message or file
+means in business terms. Secrets and parameters are recorded by name only.
 
 ## What to extract (collections)
 

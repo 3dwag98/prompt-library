@@ -94,7 +94,7 @@ DETAIL_FIELDS = {
     "contexts": [("description", "Responsibility", 0), ("systems", "Systems", 0), ("capabilities", "Capabilities", 0), ("owned_data", "Owns data", 0),
                  ("language", "Ubiquitous language", 0), ("relations", "Relationships", 0)],
     "findings": [("statement", "What can go wrong", 0), ("label", "Label", 0), ("impact", "Impact", 0), ("class", "Kind", 1), ("lifecycle", "Lifecycle", 0),
-                 ("system", "System", 0), ("sequence", "How it happens", 1), ("unverified_step", "Step not confirmed", 0), ("fix", "Smallest fix", 1),
+                 ("system", "System", 0), ("sequence", "How it happens", 0), ("unverified_step", "Step not confirmed", 0), ("fix", "Smallest fix", 0),
                  ("regression_test", "Test that would catch it", 1), ("detect_in_prod", "How to detect it in production", 1)],
     "decisions": [("decision", "What was decided", 0), ("context", "Why", 0), ("consequences", "Consequences", 0), ("systems", "Systems", 0),
                   ("alternatives", "Alternatives visible in code", 1)],
@@ -392,6 +392,19 @@ class Report(ContextViews):
             return self.ref(eid) if eid else esc(v)
         if field == "epic":
             return self.ref(v, v) if v in self.index else esc(v)
+        if field == "lifecycle":
+            eid = self.resolve("state_machines", v)
+            return self.ref(eid) if eid else esc(v)
+        if field == "sequence" and isinstance(v, list):
+            items = []
+            for st in v:
+                if isinstance(st, dict):
+                    at = st.get("at")
+                    items.append("<li>%s%s %s</li>" % (self.linkify(st.get("step") or st.get("action") or ""),
+                                                      (' <span class="muted">(%s)</span>' % esc(at)) if at else "", self.cites(st.get("evidence"), 2)))
+                else:
+                    items.append("<li>%s</li>" % self.linkify(st))
+            return '<ol class="seq">%s</ol>' % "".join(items)
         if field == "doc":
             return self.ref(v) if v in self.index else esc(v)
         if isinstance(v, bool):
@@ -706,7 +719,8 @@ class Report(ContextViews):
 
     def state_svg(self, sm):
         trans = sm.get("transitions") or []
-        states = list(sm.get("states") or [])
+        states = [(x.get("name") if isinstance(x, dict) else x) for x in sm.get("states") or []]
+        states = [str(x) for x in states if x]
         for t in trans:
             for k in ("from", "to"):
                 v = t.get(k)

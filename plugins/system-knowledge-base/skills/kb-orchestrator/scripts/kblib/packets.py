@@ -212,6 +212,16 @@ def _selector_match(path, sel):
     return path == sel
 
 
+def _orientation(ws, repo, paths, budget=900):
+    """Repository map centred on the packet's files, when 'kbtool index' has run."""
+    from .ctx import index as CI
+    from .ctx import maps as CM
+    idx = read_json(ws.p("ctx", repo, "index.json"))
+    if not idx or idx.get("version") != CI.INDEX_VERSION:
+        return None
+    return CM.repo_map(idx, budget, [p for p in paths if p in idx["files"]][:300], ())
+
+
 def plan_code(ws, depth=None, target=None):
     cfg = ws.config()
     depth = depth or cfg.get("depth", "standard")
@@ -258,6 +268,11 @@ def plan_code(ws, depth=None, target=None):
                     ws.p("census", "repos", r["name"] + ".json"), ", ".join(profile.get("frameworks", [])[:15]) or "n/a",
                     ", ".join(x["name"] for x in ws.repos() if x["name"] != r["name"])[:1500] or "none")),
             ]
+            orient = _orientation(ws, r["name"], [f["path"] for f in pfiles])
+            if orient:
+                body.append(("Orientation map", "The definitions in your slice that the rest of the code depends on most (signatures and line numbers). "
+                                                "Read these first; for more use `ctx.py --workspace %s outline|callers|refs|search ...` from the context-toolkit skill."
+                                                "\n\n```text\n%s\n```" % (ws.root, orient)))
             md = _packet_md(ws, "code", pid, "%s part %d/%d" % (r["name"], i, len(bins)), body, out)
             path = ws.p("packets", "code", pid + ".md")
             path.write_text(md, encoding="utf-8")
@@ -553,7 +568,7 @@ def plan_lifecycle(ws, max_files=40):
             pid = "lifecycle-%s" % r["name"] if len(chunks) == 1 else "lifecycle-%s-%02d" % (r["name"], ci + 1)
             out = ws.p("raw", "lifecycle", pid + ".json")
             in_chunk = [f for f in fs if f["path"] in set(chunk)]
-            sm_lines = "\n".join("* `%s` %s - states: %s; transitions known: %d" % (sm["id"], sm.get("name"), ", ".join(map(str, sm.get("states") or []))[:200],
+            sm_lines = "\n".join("* `%s` %s - states: %s; transitions known: %d" % (sm["id"], sm.get("name"), ", ".join(str(x.get("name") if isinstance(x, dict) else x) for x in sm.get("states") or [])[:200],
                                                                                     len(sm.get("transitions") or [])) for sm in sms.get(r["name"], [])) or "none recorded yet"
             by_file = {}
             for f in in_chunk:
@@ -608,7 +623,7 @@ def plan_context(ws):
     pair_lines = "\n".join("* %s -> %s: %s" % (a, b, ", ".join(sorted(x for x in k if x))) for (a, b), k in sorted(pairs.items(), key=lambda kv: (str(kv[0][0]), str(kv[0][1]))))
     store_lines = "\n".join("* %s `%s` - owner %s (%s); writers %s; readers %s" % (d["kind"], d["name"], d.get("owner"), d.get("owner_reason"),
                                                                               ", ".join(d["writers"]) or "-", ", ".join(d["readers"]) or "-") for d in st.get("data_stores", []))
-    sm_lines = "\n".join("* `%s` %s (system %s): states %s" % (sm["id"], sm.get("name"), sm.get("system"), ", ".join(map(str, sm.get("states") or []))[:160])
+    sm_lines = "\n".join("* `%s` %s (system %s): states %s" % (sm["id"], sm.get("name"), sm.get("system"), ", ".join(str(x.get("name") if isinstance(x, dict) else x) for x in sm.get("states") or [])[:160])
                          for sm in kb.get("state_machines", [])) or "none"
     caps = "\n".join("* `%s` %s - systems %s" % (c["id"], c.get("name"), ", ".join(c.get("systems") or [])) for c in kb.get("capabilities", [])) or "none yet"
     dag_lines = "\n".join("* %s -> %s (%s%s)" % (e["from"], e["to"], e["kind"], ", " + e["dataset"] if e.get("dataset") else "") for e in (st.get("dag_graph") or {}).get("edges", [])) or "none"

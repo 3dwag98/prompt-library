@@ -1,6 +1,6 @@
 ---
 name: kb-html-report
-description: Produce the deliverable of a system knowledge base - a single, offline, professional HTML document that gives product owners and subject-matter experts functional oversight of an application estate (overview, landscape, capabilities, processes, screens, roles, rules, data, integrations, APIs, jobs, documentation check, Jira traceability, glossary, open questions), with evidence badges, code citations, diagrams and search. Use when the knowledge base is merged and validated and the report must be written, refreshed or re-styled. Part of the system knowledge base suite; normally driven by kb-orchestrator.
+description: Produce the deliverable of a system knowledge base - a single, offline, professional HTML document that gives product owners and subject-matter experts functional oversight of an application estate (overview, landscape, context map, capabilities, processes, screens, roles, rules, data, lifecycles and risks, integrations, APIs, schedules and pipelines, cloud infrastructure, engineering guide, documentation check, Jira traceability, glossary, open questions), with evidence badges, code citations, diagrams and search. Use when the knowledge base is merged and validated and the report must be written, refreshed or re-styled. Part of the system knowledge base suite; normally driven by kb-orchestrator.
 ---
 
 # HTML report
@@ -18,7 +18,7 @@ Commands: `python3 <skills>/kb-orchestrator/scripts/kbtool.py --workspace <ws> .
 kbtool.py validate                  # the narrative writers read validation results too
 kbtool.py plan --phase narrative    # three packets: executive, capabilities, technical
 kbtool.py next --phase narrative --n 3
-# spawn one agent per packet: "Read and execute packet <path>"
+# one analyst per packet (sub-agent, session, or yourself): "Read and execute packet <path>"
 kbtool.py check --phase narrative --finalize
 kbtool.py merge
 ```
@@ -43,13 +43,19 @@ attached to a wiki page, and prints cleanly.
 | Section | Content |
 |---|---|
 | Overview | Executive summary, system purpose, KPI tiles, key findings, decisions needed (conflicts and high-priority questions), "start here" items, evidence mix per catalog (with a table view). |
-| System landscape | Diagram of core, adjacent, upstream, downstream and external systems, with labelled flows (HTTP, messaging, shared data, files), plus upstream/downstream and systems tables. |
+| System landscape | Diagram of core, adjacent, upstream, downstream and external systems, with labelled flows (HTTP, messaging, shared data, files, cloud events), plus upstream/downstream and systems tables. |
+| Context map | Bounded contexts and their relations, a dependency matrix (how each system depends on each other), and a data-ownership matrix with shared writes flagged. |
 | Capabilities | Capability cards with features, and a capability x system matrix. |
 | Business processes | Per process: trigger, actors, outcome, swimlane sequence diagram across systems, step table with decisions, rules and citations, exceptions, state changes and open questions. |
 | Screens & journeys, Roles & access | Screens with fields, actions and roles; role x screen/API access matrix. |
 | Business rules | One testable statement per rule, with parameters, status and conflicts with documents. |
-| Data & lifecycles | Entities per system, an ER diagram per system, and state machines as diagrams. |
-| Integrations, API catalog, Jobs, Configuration | Technical catalogs with business descriptions. |
+| Data model | Entities per system and an ER diagram per system. |
+| Lifecycles & risks | State machines as diagrams, invariants, and risk findings labelled Confirmed, Likely or Fragile, each with the failing sequence, the smallest fix, a regression test and a production check. |
+| Integrations, API catalog | Technical catalogs with business descriptions. |
+| Schedules, pipelines & outputs | Plain-English schedules, a 24-hour timeline, Airflow DAG dependencies (including data-triggered runs) and task graphs, and the outputs each job produces. |
+| Cloud infrastructure | Resources from Terraform (queues, topics, functions, buckets, rules, APIs, databases, secrets and parameters by name only), the event wiring between them, and which repository's code runs on which resource. |
+| Configuration & flags | Settings and feature flags with their business effect. |
+| Engineering guide | Per system: start-here files, hotspots, module graph, tests, conventions, runbooks and decisions. |
 | Documentation check | Every document claim with its outcome: corroborated, conflicting or documented only. |
 | Jira traceability | Issues mapped to capabilities and code; "no code trace" flags. |
 | Glossary, Open questions, Repositories, Method & coverage | Reference and honesty sections: what was analysed, at which commit, what was verified, what is unknown. |

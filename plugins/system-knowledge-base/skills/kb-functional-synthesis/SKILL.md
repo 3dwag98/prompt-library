@@ -26,7 +26,7 @@ merged. The better the KB, the better the synthesis.
 ```
 kbtool.py plan --phase capability      # one packet per non-external system
 kbtool.py next --phase capability --n 8
-# spawn one agent per packet: "Read and execute packet <path>"
+# one analyst per packet (sub-agent, session, or yourself): "Read and execute packet <path>"
 kbtool.py check --phase capability --finalize
 kbtool.py merge
 ```

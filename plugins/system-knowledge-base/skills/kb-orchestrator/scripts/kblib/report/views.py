@@ -111,6 +111,17 @@ class ContextViews(object):
         return self.label(self.get(eid)) if eid else str(key or "?").replace("ext:", "")
 
     # ------------------------------------------------------------------ context map
+    def owned_data_html(self, items):
+        """Owned data as links to entities where they resolve, plain chips otherwise."""
+        refs, plain = [], []
+        for x in items[:10]:
+            eid = self.resolve("entities", x)
+            if eid:
+                refs.append(self.ref(eid))
+            else:
+                plain.append(str(x))
+        return "<br>".join(refs) + (("<br>" if refs and plain else "") + self.chips(plain) if plain else "")
+
     def contexts_svg(self, ctxs):
         nodes, edges = [], []
         ids = {}
@@ -211,11 +222,11 @@ class ContextViews(object):
             rows = []
             for c in ctxs:
                 rows.append(([self.ref(c["id"]), self.sys_chips(c.get("systems") or [], 12), self.chips(c.get("capabilities") or [], "capabilities"),
-                              self.chips([str(x) for x in (c.get("owned_data") or [])][:10]), self.linkify(c.get("description") or ""),
+                              self.owned_data_html(c.get("owned_data") or []), self.linkify(c.get("description") or ""),
                               self.badge(c.get("status"), True), self.cites(c.get("evidence"), 2)],
                              [self.label(c), "", "", "", "", c.get("status") or "", ""], c.get("status"),
                              " ".join([self.label(c), c.get("description") or ""] + [str(x) for x in c.get("systems") or []]), c["id"]))
-            out.append("<h2>Contexts</h2>" + self.table("contexts", [("Context", ""), ("Systems", ""), ("Capabilities", ""), ("Owns data", ""),
+            out.append("<h2>Contexts</h2>" + self.table("contexts", [("Context", "c-name"), ("Systems", ""), ("Capabilities", ""), ("Owns data", ""),
                                                                      ("Responsibility", "wide"), ("Status", ""), ("Evidence", "c-ev")], rows))
             rel_rows = []
             for c in ctxs:
@@ -225,13 +236,13 @@ class ContextViews(object):
                     other = self.resolve("contexts", r.get("to"))
                     via = [self.ref(x) for x in (r.get("via") or []) if self.resolve("integrations", x)]
                     rel_rows.append(([self.ref(c["id"]), self.ref(other) if other else esc(r.get("to") or ""), esc(r.get("pattern") or ""),
-                                      esc(r.get("direction") or ""), esc(r.get("coupling") or ""), " ".join(via) or esc(", ".join(map(str, r.get("via") or []))),
+                                      esc(r.get("direction") or ""), esc(r.get("coupling") or ""), "<br>".join(via) or esc(", ".join(map(str, r.get("via") or []))),
                                       self.linkify(r.get("notes") or "")],
                                      [self.label(c), str(r.get("to")), r.get("pattern") or "", "", "", "", ""], None,
                                      " ".join(str(x) for x in (self.label(c), r.get("to"), r.get("pattern"), r.get("notes"))), None))
             if rel_rows:
                 out.append("<h2>Relationships between contexts</h2>" + self.table("ctx-rel", [("Context", ""), ("Related to", ""), ("Pattern", ""),
-                                                                                              ("Direction", ""), ("Coupling", ""), ("Carried by", ""),
+                                                                                              ("Direction", "nw"), ("Coupling", ""), ("Carried by", ""),
                                                                                               ("Notes", "wide")], rel_rows, status_col=False))
         else:
             out.append('<p class="muted">Bounded contexts are proposed by the context-map analysts. Until they have run, this section shows the dependency and '
@@ -260,7 +271,7 @@ class ContextViews(object):
                              [self.label(f), str(f.get("label")), str(IMPACT_ORDER.get(str(f.get("impact")).lower(), 9)), f.get("class") or "", "",
                               f.get("system") or "", "", f.get("status") or "", ""], f.get("status"),
                              " ".join(str(x) for x in (self.label(f), f.get("impact"), f.get("class"), f.get("statement"), f.get("description"))), f["id"]))
-            out.append("<h2>Risk findings</h2>" + self.table("findings", [("Finding", ""), ("Label", ""), ("Impact", ""), ("Kind", "tech-only"),
+            out.append("<h2>Risk findings</h2>" + self.table("findings", [("Finding", "c-name"), ("Label", "nw"), ("Impact", ""), ("Kind", "tech-only"),
                                                                           ("Lifecycle", ""), ("System", ""), ("What can go wrong", "wide"), ("Status", ""),
                                                                           ("Evidence", "c-ev")], rows))
         if sms:

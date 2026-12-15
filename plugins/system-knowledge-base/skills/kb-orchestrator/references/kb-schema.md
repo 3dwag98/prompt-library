@@ -9,7 +9,7 @@ step folds all outputs, plus the machine-extracted baseline, into
 
 ```json
 {
-  "phase": "code",                       // census | code | integration | docs | jira | capability | process | verify | narrative
+  "phase": "code",                       // census | code | integration | docs | jira | capability | process | lifecycle | context | verify | narrative
   "packet": "code-order-service-001",    // the packet id
   "summary": "one or two sentences",
   "entities": {                           // collection -> list of entities (any subset of the collections below)
@@ -47,18 +47,18 @@ Keep code names in technical fields (`handler`, `table`, `code_identifiers`).
 
 | Collection | Natural `key` | Specific fields |
 |---|---|---|
-| `systems` | repository name, or `ext:<host-or-name>` for external | `role`, `kind`, `description`, `business_purpose`, `tech_stack`, `owner_team` |
-| `components` | `<system> <unit-name>` | `system`, `kind` (service, worker, cronjob, lambda, ui-bundle), `image`, `schedule` |
+| `systems` | repository name, or `ext:<host-or-name>` for external | `role`, `kind`, `description`, `business_purpose`, `tech_stack`, `owner_team`; engineering guide (context phase): `conventions`, `change_guide`, `extension_points`, `testing`, `operations` [{`symptom`, `checks`, `likely_causes`, `action`}] |
+| `components` | `<system> <unit-name>` | `system`, `kind` (service, worker, cronjob, lambda, ui-bundle, serverless function, container service, Glue job, Airflow environment), `image`, `schedule` |
 | `capabilities` | `CAP-<slug>` | `level` (1 or 2), `parent`, `description`, `systems`, `actors`, `features` [{`name`, `description`, `refs`}] |
 | `processes` | `PRC-<slug>` | `description`, `trigger`, `actors`, `systems`, `steps`, `exceptions`, `state_changes`, `outcome`, `frequency`, `sla` |
 | `screens` | `<system> <route>` (route as in code, e.g. `/orders/:id`) | `system`, `route`, `component`, `purpose`, `roles`, `fields` [{`name`, `label`, `type`, `required`, `validation`}], `actions` [{`label`, `api`, `navigates_to`}], `messages` |
 | `apis` | `<system> <METHOD> <path>` | `system`, `method`, `path`, `purpose`, `roles`, `request` {`fields`}, `response` {`fields`}, `errors`, `handler` |
-| `integrations` | `<from>-><to>:<kind>:<detail>` | `from`, `to`, `kind` (http, grpc, soap, message, database, file, contract), `direction`, `trigger`, `data_exchanged`, `error_handling`, `method`, `path`, `channel` |
+| `integrations` | `<from>-><to>:<kind>:<detail>` | `from`, `to`, `kind` (http, grpc, soap, message, database, file, invoke, dependency, contract), `direction`, `trigger`, `data_exchanged`, `error_handling`, `method`, `path`, `channel`; from infrastructure: `resource`, `target_resource`, `wiring`, `service`, `filter`; from DAGs: `dag_from`, `dag_to`, `dependency` |
 | `channels` | `<broker>:<name>` | `name`, `broker`, `producers`, `consumers`, `payload`, `description` |
 | `entities` | `<system> <table-or-collection>` | `system`, `table`, `business_meaning`, `fields` [{`name`, `type`, `key`, `required`, `relation`, `target`, `meaning`}], `references` |
-| `state_machines` | `<system> <EnumOrField>` | `entity`, `field`, `states`, `transitions` [{`from`, `to`, `trigger`, `guard`, `evidence`, `status`}] |
+| `state_machines` | `<system> <EnumOrField>` (distributed: `estate <name>`) | `kind` (explicit, implicit, distributed, pipeline, ui), `system`, `entity`, `field`, `carriers`, `states` (names or {`name`, `initial`, `terminal`, `max_dwell`}), `transitions` [{`from`, `to`, `trigger`, `guard`, `guard_enforcement`, `writers`, `emits`, `evidence`, `status`}], `readers`, `invariants`, `parts` [{`system`, `role`, `machine`, `note`}], `testing`, `observability`, `debugging`, `change_guide` |
 | `rules` | `BR-<slug>` | `statement` (one testable sentence), `category` (validation, calculation, eligibility, authorization, workflow, limit, notification, data-retention), `parameters` [{`name`, `value`, `source`}], `system`, `rationale` |
-| `jobs` | `<system> <job-name>` | `system`, `schedule`, `schedule_human`, `does`, `scheduler`, `handler` |
+| `jobs` | `<system> <job-name>` | `system`, `schedule`, `schedule_human`, `does`, `scheduler`, `handler`; Airflow DAGs: `dag_id`, `schedule_kind` (cron, preset, timedelta, dataset, manual), `tasks` [{`task_id`, `operator`}], `task_edges`, `datasets` |
 | `roles` | role name as in code, upper case (`CLERK`) | `description`, `systems`, `source` |
 | `reports` | `<system> <kind> <name>` | `kind` (report, export, notification, email, sms, file), `format`, `audience`, `description`, `system` |
 | `configs` | `<system> <key>` | `key`, `value` (never secrets), `kind` (feature-flag, limit, schedule, endpoint, toggle), `description` |
@@ -68,6 +68,10 @@ Keep code names in technical fields (`handler`, `table`, `code_identifiers`).
 | `jira` | issue key (`ORD-101`) | `capability`, `refs`, `acceptance_criteria`, `note` |
 | `questions` | `Q-<slug>` (any stable slug) | `question`, `priority`, `owner`, `why`, `detail`, `about` (ids) |
 | `anomalies` | `ANM-<slug>` | `description` (dead code, unreachable states, duplicated logic, inconsistent limits) |
+| `findings` | `FND-<slug>` | `label` (confirmed, likely, smell), `class` (lifecycle risk taxonomy), `impact` (money, data-integrity, security, user-visible, ops-only, cosmetic), `lifecycle`, `system`, `statement`, `sequence` [{`step`, `at`, `evidence`}], `unverified_step`, `fix`, `regression_test`, `detect_in_prod` |
+| `contexts` | `CTX-<slug>` | `description`, `systems`, `capabilities`, `owned_data`, `language`, `relations` [{`to`, `pattern`, `direction`, `coupling`, `via`, `notes`}] |
+| `decisions` | `ADR-<slug>` | `decision`, `context`, `consequences`, `systems`, `alternatives` |
+| `resources` | Terraform address (machine-made; analysts may enrich) | `service`, `kind`, `name`, `address`, `system` (whose code runs on it), `map_confidence`, `env_bindings`, `wiring`, `attributes` (never sensitive values) |
 
 ### Process steps
 
@@ -117,7 +121,7 @@ the receiving system.
 * Entities with the same collection and key are merged: evidence, refs and
   list fields are unioned; scalar fields from later phases override earlier
   ones (census < code < integration < docs < jira < capability < process <
-  verify).
+  lifecycle < context < verify).
 * Status is recomputed from the merged evidence: a conflict anywhere makes
   the entity `CONFLICT`; code plus document evidence gives `CORROBORATED`.
 * Document claims linked with `refs` attach their document evidence to the

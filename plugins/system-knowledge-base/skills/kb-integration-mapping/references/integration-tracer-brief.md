@@ -32,7 +32,17 @@ Read first: `kb-orchestrator/references/evidence-model.md` and
    * whether the call is synchronous (the user waits) or asynchronous.
 2. **Resolve the target.** Follow the base URL, client name or topic
    through configuration (profiles, env files, Helm values, k8s
-   manifests). If the stitcher's target is wrong, correct `to`. If the
+   manifests, Terraform). Links with `match: aws-wiring` were resolved
+   through the infrastructure: an SDK call names a queue, topic, bucket,
+   function or state machine through an environment variable, and the
+   Terraform registry (`stitch/infra.json`) says which resource that is and
+   which repository's code it triggers (event-source mapping, S3
+   notification, SNS subscription, EventBridge rule, API Gateway route).
+   Check both the code line and the `.tf` line; note filters (SNS filter
+   policies, S3 prefixes, EventBridge patterns) because they decide which
+   messages arrive. `invoke` links are direct calls of functions, Glue jobs
+   or Step Functions; `dependency` links are Airflow DAGs waiting for,
+   triggering or feeding each other. If the stitcher's target is wrong, correct `to`. If the
    target is outside the estate, use `ext:<host-or-name>` and add an open
    question.
 3. **Receiver side.** Open the endpoint, consumer or table owner. Confirm

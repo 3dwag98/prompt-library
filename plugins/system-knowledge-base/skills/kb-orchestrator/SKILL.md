@@ -1,6 +1,6 @@
 ---
 name: kb-orchestrator
-description: Build a code-first functional knowledge base of an existing software system for product owners and subject-matter experts, and publish it as one professional, offline HTML document. Use when someone asks to document, reverse-engineer, map or explain an existing (often undocumented) application or estate - many repositories, plus optional SOPs, business documents, Confluence/wiki pages and Jira - including its capabilities, business processes, screens, APIs, business rules, data, integrations and upstream/downstream systems. Orchestrates a swarm of parallel sub-agents; every statement is backed by code citations and anything unconfirmed is flagged.
+description: Build a code-first functional knowledge base of an existing software system for product owners and subject-matter experts, and publish it as one professional, offline HTML document. Use when someone asks to document, reverse-engineer, map or explain an existing (often undocumented) application or estate - many repositories (Python, JVM, JavaScript and more, Airflow DAGs, AWS infrastructure in Terraform), plus optional SOPs, business documents, Confluence/wiki pages and Jira - including its capabilities, business processes, screens, APIs, business rules, data, lifecycles and risks, integrations, cloud wiring, schedules, the context map and upstream/downstream systems. Orchestrates a swarm of analysts (in parallel where the agent supports it, one after another otherwise); every statement is backed by code citations and anything unconfirmed is flagged.
 ---
 
 # Knowledge-base orchestrator
@@ -27,8 +27,11 @@ smoothed over.
 | `kb-integration-mapping` | Cross-repository stitching + integration-tracer swarm (upstream/downstream) |
 | `kb-docs-ingestion` | SOPs, business documents, wiki pages and Jira: ingestion + claim reconciliation |
 | `kb-functional-synthesis` | Capabilities, features, end-to-end business processes |
+| `kb-lifecycle-audit` | Lifecycles (explicit, implicit, distributed, pipelines) and evidence-backed state risks |
+| `kb-context-map` | Bounded contexts, relations, data ownership, decisions, per-system engineering guides |
 | `kb-verification` | Independent verification and validation gates |
 | `kb-html-report` | Narrative writing and the HTML document |
+| `context-toolkit` | Code index, ranked maps, search and navigation, change impact, task and repository packs, AGENTS.md, MCP server; used by analysts during the build and by agents afterwards |
 
 Read a skill's `SKILL.md` when you reach its phase. Agent briefs live in each
 skill's `references/` folder; packets point agents at them automatically.
@@ -40,6 +43,8 @@ skill's `references/` folder; packets point agents at them automatically.
 * Toolkit: `python3 $SKILLS/kb-orchestrator/scripts/kbtool.py --workspace $WS <command>`
   (Python 3.8+, standard library only, nothing to install). Below, `kbtool`
   means this full command.
+* Context toolkit: `python3 $SKILLS/context-toolkit/scripts/ctx.py --workspace $WS <command>`
+  (below, `ctx`). Analysts use it to navigate code; see that skill.
 * `WS` = a new workspace directory **outside every repository** (for
   example `~/kb-work/<system-slug>`). All intermediate files and the report go
   there. The analysed repositories are never written to.
@@ -70,16 +75,22 @@ your assumptions in the progress update. Write `$WS/kb.config.json` from
 kbtool init                 # discovers repositories, records read-only snapshot (commit, dirty state)
 kbtool census               # language/framework/entry-point/contract/deployable profile per repository
 kbtool scan                 # parallel code scan -> candidate facts with file:line (scan/facts/*.jsonl)
-kbtool stitch               # cross-repository links, channels, external systems (stitch/links.json)
+kbtool index                # code index per repository (symbols, references, calls, imports, ranks) -> ctx/
+kbtool stitch               # cross-repository links, channels, external systems, Terraform registry and AWS wiring,
+                            # Airflow DAG dependencies, data-store ownership (stitch/links.json, stitch/infra.json)
 kbtool ingest-docs          # documents -> normalised text with section ids (docs/index.json)
 kbtool ingest-jira          # Jira exports -> jira/issues.json
 kbtool git-trace            # Jira keys in commit history -> code areas (git/trace.json)
+kbtool insights             # hotspots, module graph and cycles, churn, co-change, test landscape (insights/insights.json)
 kbtool merge                # baseline knowledge base from machine facts
 kbtool status
 ```
 
-Report to the requester: repositories found and their inferred types, LOC,
-external systems detected, documents and issues ingested, anything skipped.
+Report to the requester: repositories found and their inferred types (backend
+service, front end, data pipeline, serverless functions, infrastructure, ...),
+LOC, external systems detected, cloud resources and how many were mapped to
+code, DAGs and their dependencies, documents and issues ingested, anything
+skipped.
 **Checkpoint:** if repository roles look wrong (a core service classified as
 a library, an upstream system missing), fix `kb.config.json` and re-run
 `init`..`merge`. In an unattended run, record the assumption and continue.
@@ -98,8 +109,10 @@ Run each phase with the loop in `references/swarm-protocol.md`:
 | 4 | `docs`, `jira` | kb-docs-ingestion | Can run in the same waves. Skip when no documents / Jira were provided. |
 | 5 | `capability` | kb-functional-synthesis | Domain analysts build the capability map and propose processes. |
 | 6 | `process` | kb-functional-synthesis | One tracer per process, end-to-end across repositories. |
-| 7 | `verify` | kb-verification | Independent sceptics re-read citations for high-impact claims. |
-| 8 | `narrative` | kb-html-report | Plain-language summary and section introductions. |
+| 7 | `lifecycle` | kb-lifecycle-audit | One auditor per system with state signals: lifecycles, invariants, risk findings (Confirmed / Likely / Fragile). |
+| 8 | `context` | kb-context-map | One context mapper for the estate plus one guide writer per system. |
+| 9 | `verify` | kb-verification | Independent sceptics re-read citations for high-impact claims, risk findings first. |
+| 10 | `narrative` | kb-html-report | Plain-language summary and section introductions. |
 
 Always `merge` after a phase before planning the next one: later planners
 read the merged knowledge base.
@@ -132,7 +145,8 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
 |---|---|
 | First full build | Steps 0-3. |
 | "Go deeper on X" | `scan --repos X`, `plan --phase code --depth deep`, code swarm for X, then integration/process/verify for affected items, merge, validate, report. |
-| Code changed since last build | `init` (new snapshot), `census`, `scan`, `stitch`, then re-plan each swarm phase: unchanged packets keep `done`; run only the pending ones. |
+| Code changed since last build | `ctx changed` lists knowledge that cites changed code. Then `init` (new snapshot), `census`, `scan`, `index`, `stitch`, `insights`, and re-plan each swarm phase: unchanged packets keep `done`; run only the pending ones. |
+| Agent-ready outputs | After the report: `ctx export --out $WS/export` (Markdown, lookup.json, llms.txt), `ctx agents-md --out $WS/agents` (one AGENTS.md per repository), `ctx memory-bank --out $WS/memory-bank`; offer the MCP server (`context-toolkit/scripts/ctx_mcp.py --workspace $WS`). |
 | New documents / Jira only | `ingest-docs` / `ingest-jira`, docs/jira swarms, merge, validate, report. |
 | Quick look | `depth: quick`, skip `verify`, narrative only for the executive group. Say clearly in the hand-over that it is a quick pass. |
 
@@ -158,7 +172,8 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
 
 ```
 kb.config.json        state.json          PROGRESS.md
-census/               scan/facts/         scan/context/        stitch/links.json
+census/               scan/facts/         scan/context/        stitch/links.json   stitch/infra.json
+ctx/<repo>/           insights/insights.json
 docs/index.json       docs/text/          docs/fetched/        jira/issues.json   git/trace.json
 packets/<phase>/      raw/<phase>/        kb/kb.json           kb/validation.json
 report/<system>-knowledge-base.html

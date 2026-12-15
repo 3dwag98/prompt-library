@@ -1,153 +1,172 @@
-# System knowledge base
+# System knowledge base and context toolkit
 
-Claude Code skills that build a **code-first functional knowledge base** of an
-existing application estate and publish it as **one professional, offline
-HTML document** for product owners and subject-matter experts.
+Skills and a standard-library Python toolkit that turn an existing software
+estate into **knowledge people and coding agents can use**:
+
+1. a **code-first functional knowledge base**, published as one professional,
+   offline HTML document for product owners and subject-matter experts; and
+2. a **context engineering toolkit** that gives any agent (or engineer)
+   exactly the code context a task needs: ranked repository maps, outlines,
+   search and navigation, change impact, task packs, repository packs for
+   long-context models, AGENTS.md files and an MCP server.
 
 The estate can be large: many repositories (front ends, gateways, services,
-batch jobs, libraries, infrastructure code), plus SOPs, business documents,
-Confluence or wiki pages and Jira. The skills assume little or no documentation
-exists. They read the code first, treat documents and Jira as claims to check
-against the code, and label every statement with how well it is evidenced.
-Anything that cannot be confirmed is flagged and goes into an open-questions
-register.
+Python services and scripts, Airflow DAGs, Lambda and Glue jobs, batch jobs,
+libraries, Terraform for AWS), plus SOPs, business documents, Confluence or
+wiki pages and Jira. Little or no documentation is assumed. Code is read
+first; documents and Jira are claims checked against the code; every
+statement carries an evidence label, and anything unconfirmed is flagged and
+becomes an open question.
 
 ## What you get
 
 A single HTML file (no external resources, prints cleanly, light and dark
-themes) with:
+themes, Business / Functional / Technical depth switch) with:
 
-* **Overview**: executive summary, purpose, key figures, key findings,
-  decisions needed, and the evidence mix.
-* **System landscape**: core, adjacent, upstream, downstream and external
-  systems, and how they talk (HTTP, messaging, shared data, files), derived
-  from code.
-* **Functional view**: capabilities and features, end-to-end business
-  processes with sequence diagrams across systems, screens and journeys, roles
-  and access, business rules, data entities, ER diagrams and lifecycles
-  (state machines).
-* **Technical view**: integrations and data flows, the API catalog, jobs and
-  reports, configuration and feature flags.
-* **Traceability**: every document claim marked corroborated, conflicting or
-  documented only; Jira issues mapped to capabilities and code.
-* **Reference**: glossary, open questions, repositories analysed (with
-  commits), and method and coverage.
+* **Summary**: executive summary, key figures and findings, the system
+  landscape, and the **context map** (bounded contexts, who depends on whom,
+  data ownership with shared writes flagged).
+* **Functional view**: capabilities, end-to-end business processes with
+  sequence diagrams across systems, screens, roles, business rules, the data
+  model, and **lifecycles & risks** (state diagrams, invariants, and risk
+  findings labelled Confirmed, Likely or Fragile with the failing sequence,
+  a fix, a regression test and a production check).
+* **Technical view**: integrations, the API catalog, **schedules, pipelines &
+  outputs** (24-hour timeline, Airflow DAG dependencies, task graphs),
+  **cloud infrastructure** (event wiring from Terraform and which code runs
+  on which resource), configuration, and the **engineering guide** (hotspots,
+  start-here files, module graph, tests, conventions, runbooks, decisions).
+* **Traceability and reference**: document claims marked corroborated,
+  conflicting or documented only; Jira mapped to capabilities and code;
+  glossary; open questions; repositories and commits analysed; method.
 
-Every item opens a details panel with its evidence: the repository, file and
-line range with a short redacted excerpt, or the document section with a
-quote. Status badges (Confirmed in code, Code + docs, Inferred, Docs only,
-Conflict, Unresolved) always pair an icon with a label. A depth switch hides
-code-level detail for business readers.
+Every item opens a panel with its evidence: repository, file and line range
+with a redacted excerpt, or the document section with a quote.
 
 ## Skills
 
 | Skill | Role |
 |---|---|
-| `kb-orchestrator` | Entry point. Agrees the inputs, runs the deterministic toolkit, dispatches the agent swarms phase by phase, merges, validates and builds the report. |
-| `kb-census` | Repository inventory and profiling: languages, frameworks, entry points, contracts, deployables, and the role of each system. |
-| `kb-code-mining` | Machine scan of all code, then code-miner agents per directory slice: screens, APIs, rules, data, state machines, jobs, roles, reports, configuration. |
-| `kb-integration-mapping` | Cross-repository stitching (calls, gateway routes, topics, queues, shared tables, files, contracts), then integration tracers that confirm both sides. |
-| `kb-docs-ingestion` | SOPs, BRDs, policies, wiki and Jira: normalisation, then claim extraction and reconciliation against code. |
-| `kb-functional-synthesis` | Capabilities and features per system, then end-to-end process tracing across repositories. |
-| `kb-verification` | Mechanical citation validation, and sceptic agents who try to falsify high-impact statements. |
-| `kb-html-report` | Narrative writers, and the HTML document. |
+| `kb-orchestrator` | Entry point for a knowledge-base build: inputs, deterministic toolkit, analyst swarms phase by phase, merge, validation, report. |
+| `kb-census` | Repository inventory and profiling (types such as backend service, front end, data pipeline, serverless functions, infrastructure). |
+| `kb-code-mining` | Machine scan of all code, then code analysts per directory slice. |
+| `kb-integration-mapping` | Cross-repository stitching (calls, routes, topics, queues, tables, files, AWS wiring, DAG dependencies), then tracers that confirm both sides. |
+| `kb-docs-ingestion` | SOPs, business documents, wiki and Jira: normalisation, claim extraction, reconciliation against code. |
+| `kb-functional-synthesis` | Capabilities, features and end-to-end processes. |
+| `kb-lifecycle-audit` | Lifecycles (explicit, implicit, distributed, pipelines) and evidence-backed state risks. |
+| `kb-context-map` | Bounded contexts, relations, data ownership, decisions, per-system engineering guides. |
+| `kb-verification` | Citation validation and sceptic verifiers for high-impact statements. |
+| `kb-html-report` | Narrative writing and the HTML document. |
+| `context-toolkit` | Code index, maps, search, navigation, impact, task and repository packs, AGENTS.md and memory-bank generation, knowledge-base packs, MCP server. Works on any repository, and on a knowledge-base workspace. |
 
 ## How it works
 
 ```
-inputs (kb.config.json)
-  └─ init → census → scan → stitch → ingest-docs → ingest-jira → git-trace → merge     deterministic toolkit
-       └─ swarms: census → code → integration → docs + jira → capability → process     parallel sub-agents,
-                  → verify → narrative     (merge after each phase)                     one work packet each
-            └─ validate → report                                                         one offline HTML file
+kb.config.json
+  init -> census -> scan -> index -> stitch -> ingest-docs -> ingest-jira -> git-trace -> insights -> merge     deterministic toolkit
+  analysts: census -> code -> integration -> docs + jira -> capability -> process -> lifecycle -> context        one work packet each,
+            -> verify -> narrative   (merge after each phase)                                                   in parallel when possible
+  validate -> report                                                                                            one offline HTML file
+  context toolkit: map / search / task / impact / pack / agents-md / ask / export / MCP server                  for agents afterwards
 ```
 
-* The **toolkit** (`skills/kb-orchestrator/scripts/kbtool.py`) is plain
-  Python 3.8+ with the standard library only. There is nothing to install.
-  It inventories repositories (about 70 file types recognised). It extracts
-  candidate facts, with file and line, from JVM languages, C#, JavaScript /
-  TypeScript, Python, Go, Ruby and PHP and their common frameworks, as well
-  as from SQL, XML, configuration, Docker, Terraform, nginx and API
-  contracts. It resolves configuration, joins systems together, normalises documents
-  (`.md .txt .html .docx .xlsx .pptx .csv .json`, and PDF when `pdftotext`
-  is present) and Jira exports (CSV, JSON, XML), and plans work packets.
-* **Swarms**: each packet is a self-contained markdown brief with its inputs
-  and its output path. The orchestrator spawns parallel general-purpose
-  sub-agents, each of which reads one packet, analyses its slice
-  (read-only), writes one JSON output, validates it, and replies in at most
-  12 lines. The orchestrator never bulk-reads code, so the approach scales to
-  very large estates.
-* **Merge** folds all outputs into `kb/kb.json` with deterministic ids,
-  recomputes each status from the evidence, attaches document claims to the
-  entities they confirm or contradict, and generates open questions.
-* **Validate** checks every citation (the file exists, the line range is
-  inside it, the anchor text is present), enforces the status rules, finds
-  secrets, and confirms that the analysed repositories did not change.
+* **Toolkit**: `skills/kb-orchestrator/scripts/kbtool.py` (build) and
+  `skills/context-toolkit/scripts/ctx.py` (context). Python 3.8+, standard
+  library only, nothing to install. Facts with file and line are extracted
+  from JVM languages, C#, JavaScript / TypeScript, Python (FastAPI, Flask,
+  Django, Celery, SQLAlchemy, Airflow, boto3, Lambda, Glue), Go, Ruby, PHP,
+  SQL, configuration, Docker, Kubernetes, Terraform (an HCL parser that
+  resolves variables, tfvars, locals and local modules) and API contracts.
+* **Analysts**: each packet is a self-contained Markdown brief with inputs,
+  task and output path. Any agent that can read files, run `python3` and
+  write a JSON file can execute one; the orchestrator runs them as parallel
+  sub-agents, as parallel sessions, or one after another (see
+  `skills/kb-orchestrator/references/swarm-protocol.md`).
+* **Merge and validate**: deterministic ids, statuses recomputed from
+  evidence, citations checked against the files, secrets and personal data
+  checked, repositories confirmed unchanged.
 
 ## Using it
 
-Install the plugin from this repository's marketplace (or copy
-`plugins/system-knowledge-base/skills/*` into `~/.claude/skills/` or a
-project's `.claude/skills/`). Then ask Claude, for example:
+**With an agent that loads skills** (folders with `SKILL.md`): make the
+`skills/` folders available to it (for example a user or project skills
+folder, or this folder as a plugin), then ask, for example:
 
 > Build a functional knowledge base of our claims platform for the product
-> owners. The core repos are in /work/src/claims-*, adjacent services are
-> under /work/src/platform, SOPs are in /work/docs/sops, and the Jira export
-> is /work/exports/CLM.csv.
+> owners. The core repositories are in /work/src/claims-*, adjacent services
+> are under /work/src/platform, infrastructure is in /work/src/infra, SOPs are
+> in /work/docs/sops, and the Jira export is /work/exports/CLM.csv.
 
-The orchestrator skill takes it from there. It checks the inputs with you,
-writes `kb.config.json` (see
-`skills/kb-orchestrator/templates/kb-config.example.json`), and reports
-progress after each phase. The report is written to
-`<workspace>/report/<system>-knowledge-base.html`.
+**With any other agent**: point it at `AGENTS.md` in this folder; it says
+which file to read for each job.
 
-Confluence and Jira can be provided as exports. If an Atlassian connector
-is available in the session, pages and issues can also be fetched into the
-workspace (see `skills/kb-orchestrator/references/input-manifest.md`).
+**From a terminal**, without an agent:
+
+```bash
+python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo map --budget 1500
+python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo task "add a refund reason" --budget 6000
+python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo pack --out /tmp/repo.md --budget 120000
+python3 skills/kb-orchestrator/scripts/kbtool.py --help
+```
+
+**As an MCP server** for any MCP-capable agent:
+`python3 skills/context-toolkit/scripts/ctx_mcp.py --workspace <kb-workspace>`
+(or `--repo <path>`), stdio transport.
+
+Confluence and Jira can be provided as exports, or fetched into the workspace
+by any connector the agent has (see
+`skills/kb-orchestrator/references/input-manifest.md`).
 
 ## Guarantees
 
 * **Read-only**: analysed repositories are never modified, built or run.
-  The workspace must be outside them. A snapshot taken at `init` is
-  checked again at `validate`.
+  Workspaces, indexes and outputs live outside them, and writing inside one
+  is refused. A snapshot taken at `init` is checked again at `validate`.
 * **Code first**: documents and Jira never confirm behaviour on their own.
-* **Flag, do not guess**: INFERRED needs reasoning, DOC_ONLY and CONFLICT
-  are shown as such, and UNRESOLVED raises an open question.
+* **Flag, do not guess**: INFERRED needs reasoning, DOC_ONLY and CONFLICT are
+  shown as such, UNRESOLVED raises an open question, Likely risk findings name
+  the step that could not be confirmed.
 * **No secrets, no personal data**: credentials are redacted in facts,
-  excerpts and the KB. E-mail addresses in documents and Jira are redacted.
-  Git authors, assignees and reporters are never recorded.
-* **Describe, do not prescribe**: no recommendations in the knowledge base.
+  excerpts, packs and the knowledge base; secret stores are never packed;
+  sensitive Terraform attributes are never stored; secrets and parameters are
+  recorded by name only. E-mail addresses are redacted. Git authors,
+  assignees and reporters are never recorded.
+* **Describe, do not prescribe**: the knowledge base describes the system;
+  fixes appear only on risk findings, as the smallest change that removes the
+  failure.
 
 ## Testing
 
-```
-python3 tests/run_smoke.py            # builds a fictional 6-repository estate and runs the whole pipeline
+```bash
+python3 tests/run_smoke.py
 ```
 
-The smoke test creates a fixture estate (React front end, API gateway, Java,
-Node and Python services, a reporting batch, an SOP in Markdown and Word, and
-a Jira CSV). It runs every deterministic phase and every packet planner, then
-drops in simulated analyst outputs (`tests/simulate_analysts.py`). After
-merging, validating and rendering the report, it fails on any validation
-error, missing report section, external resource, secret, or personal data
-anywhere in the workspace.
+The smoke test builds a fictional estate (React front end, API gateway, Java,
+Node and Python services, a reporting batch, a serverless notifier, Airflow
+DAGs with a Glue job, and Terraform for AWS), with an SOP in Markdown and
+Word and a Jira CSV. It runs every deterministic phase, every packet planner
+and the context toolkit, drops in simulated analyst outputs
+(`tests/simulate_analysts.py`), then merges, validates and renders the
+report. It fails on any validation error, missing section, unresolved cloud
+wiring, external resource, secret, or personal data in the workspace.
 
 ## Example
 
 `examples/larkspur-order-management-knowledge-base.html` is a report
-generated by the smoke test for the fictional Larkspur estate, using
-simulated analyst outputs. Open it in a browser to see the format.
+generated by the smoke test for the fictional Larkspur estate with simulated
+analyst outputs.
 
 ## Layout
 
 ```
-plugins/system-knowledge-base/
-  .claude-plugin/plugin.json
+system-knowledge-base/
+  AGENTS.md                    entry point for any agent
+  .claude-plugin/plugin.json   plugin manifest (for agents that load plugins)
   skills/
-    kb-orchestrator/     SKILL.md, references/ (schema, evidence model, swarm protocol, strategies, inputs),
-                         templates/kb-config.example.json, scripts/kbtool.py + kblib/ (toolkit and report)
-    kb-census/  kb-code-mining/  kb-integration-mapping/  kb-docs-ingestion/
-    kb-functional-synthesis/  kb-verification/  kb-html-report/     SKILL.md + references/<agent>-brief.md
-  tests/                 make_fixture.py, simulate_analysts.py, run_smoke.py
-  examples/              sample report (fictional estate)
+    kb-orchestrator/           SKILL.md, references/, templates/, scripts/kbtool.py + kblib/ (build toolkit, report, ctx/ context engine)
+    context-toolkit/           SKILL.md, references/recipes.md, scripts/ctx.py, scripts/ctx_mcp.py
+    kb-census/ kb-code-mining/ kb-integration-mapping/ kb-docs-ingestion/ kb-functional-synthesis/
+    kb-lifecycle-audit/ kb-context-map/ kb-verification/ kb-html-report/      SKILL.md + references/
+  tests/                       make_fixture.py, simulate_analysts.py, run_smoke.py
+  examples/                    sample report (fictional estate)
 ```

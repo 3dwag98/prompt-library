@@ -650,6 +650,28 @@ def finalize(kb):
             e.pop("_statuses", None)
             if coll == "processes":
                 e["steps"] = sorted(e.get("steps", []) or [], key=lambda s: (s.get("n") if isinstance(s.get("n"), (int, float)) else 999))
+            if coll == "state_machines" and e.get("states"):
+                _normalise_states(e)
+
+
+def _normalise_states(sm):
+    """Analysts may give states as names or as objects ({name, initial, terminal, max_dwell}).
+    Keep `states` as a list of names for every reader and move the details to `state_details`."""
+    names, details = [], list(sm.get("state_details") or [])
+    known = {d.get("name") for d in details if isinstance(d, dict)}
+    for s in sm.get("states") or []:
+        if isinstance(s, dict):
+            n = str(s.get("name") or s.get("state") or "").strip()
+            if n and n not in known:
+                details.append(s)
+                known.add(n)
+        else:
+            n = str(s).strip()
+        if n and n not in names:
+            names.append(n)
+    sm["states"] = names
+    if details:
+        sm["state_details"] = details
 
 
 def _context_extras(ws):

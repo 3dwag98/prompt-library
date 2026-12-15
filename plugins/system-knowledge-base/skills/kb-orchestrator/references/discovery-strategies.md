@@ -106,6 +106,47 @@ Resolve every outbound call to a target before calling it external:
 Anything left over is an external system (named by host) and gets an open
 question for its owner.
 
+## 7a. Python, Airflow and AWS estates (infrastructure in Terraform)
+
+Many estates are mostly Python: services, Lambda functions, Airflow DAGs and
+Glue/Spark jobs, wired together by AWS resources declared in Terraform. The
+code alone does not say which queue a function reads or which bucket triggers
+which job; the infrastructure does. Work from both sides.
+
+1. **Terraform first for wiring.** The stitch step parses the `.tf` files
+   (variables, `terraform.tfvars` / `*.auto.tfvars`, locals, local modules)
+   into a registry of resources and their wiring: event-source mappings, S3
+   notifications, SNS subscriptions, EventBridge rules and targets, API
+   Gateway routes and integrations, Step Functions definitions, dead-letter
+   queues, MWAA environments. Resource names are resolved with the variable
+   file of the environment noted in the report; other environments may
+   differ.
+2. **Map compute to code.** Lambda `filename` / `source_dir` / `handler`,
+   ECS image names and container environment, Glue `script_location` and
+   the MWAA DAG bucket tell which repository's code runs where. The registry
+   records the mapping with a confidence; low confidence is a question.
+3. **Resolve SDK calls.** `boto3` / AWS SDK calls name resources through
+   environment variables (`os.environ["QUEUE_URL"]`); the registry links the
+   variable to the resource through the function's or task's `environment`
+   block. A call that resolves becomes an integration with a resource and
+   infrastructure evidence (`aws-wiring` match).
+4. **Derived entry points.** API Gateway routes become API entries in the
+   handler's system; EventBridge schedules become jobs. They cite both the
+   `.tf` line and the handler.
+5. **Airflow.** Each DAG becomes a job with its schedule (cron, preset,
+   timedelta, dataset, manual), tasks and task order. Cross-DAG dependencies
+   come from `ExternalTaskSensor`, `TriggerDagRunOperator` and datasets; a
+   DAG that only assumes another finished (time offset, no sensor) is a
+   finding. Operators that call AWS (Glue, Lambda, S3, Athena, Redshift) are
+   integrations from the DAG's repository.
+6. **Data ownership.** Tables, buckets, queues and DynamoDB tables get an
+   owner (the system that declares or solely writes them), writers and
+   readers. Shared writers are findings for the context phase.
+7. **Python specifics.** FastAPI / Flask / Django routes, Celery tasks,
+   SQLAlchemy and Django models, Pydantic models (request/response shapes),
+   `click` / `argparse` entry points, `if __name__ == "__main__"` scripts,
+   configuration via `os.environ` and settings modules.
+
 ## 8. When documents exist
 
 Treat every sentence as a claim to test, not a fact. Extract claims, search

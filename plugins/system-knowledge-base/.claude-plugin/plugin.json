@@ -1,9 +1,20 @@
 {
   "name": "system-knowledge-base",
-  "version": "1.0.0",
-  "description": "Code-first functional knowledge base of an existing application estate (many repositories plus SOPs, wiki and Jira) for product owners and SMEs, built by a swarm of sub-agents and published as one professional offline HTML document.",
+  "version": "2.0.0",
+  "description": "Code-first knowledge base and context engineering toolkit for existing software estates (many repositories, Python, Airflow, AWS Terraform, plus SOPs, wiki and Jira): an analyst swarm builds a professional offline HTML knowledge base with lifecycles, risks, context map and cloud wiring; a context toolkit and MCP server give coding agents ranked maps, search, navigation, change impact, task packs and repository packs.",
   "author": {
-    "name": "prompt-library maintainers"
+    "name": "System knowledge base toolkit"
   },
-  "keywords": ["knowledge-base", "reverse-engineering", "documentation", "product-owner", "legacy", "multi-repo", "swarm"]
+  "keywords": [
+    "knowledge-base",
+    "context-engineering",
+    "reverse-engineering",
+    "documentation",
+    "product-owner",
+    "multi-repo",
+    "airflow",
+    "terraform",
+    "aws",
+    "mcp"
+  ]
 }

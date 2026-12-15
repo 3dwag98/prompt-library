@@ -105,6 +105,8 @@ def validate_output(data, expected_phase=None):
                 continue
             for f in REQUIRED[coll]:
                 if it.get(f) in (None, ""):
+                    if coll == "state_machines" and f == "entity" and (it.get("parts") or it.get("kind") in ("distributed", "pipeline", "ui")):
+                        continue  # lifecycles that span systems, pipelines or screens are carried by parts, not one entity
                     errors.append("%s: missing '%s'" % (where, f))
             st = it.get("status")
             if coll not in NO_STATUS_NEEDED:

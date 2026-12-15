@@ -47,7 +47,7 @@ that packet), then `merge` and `validate` again.
 ```
 kbtool.py plan --phase verify          # batches of 25 targets, at most verify_max_targets (default 400)
 kbtool.py next --phase verify --n 8
-# spawn one agent per packet: "Read and execute packet <path>"
+# one analyst per packet (sub-agent, session, or yourself): "Read and execute packet <path>"
 kbtool.py check --phase verify --finalize
 kbtool.py merge
 kbtool.py validate
