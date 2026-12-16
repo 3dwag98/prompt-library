@@ -103,3 +103,10 @@ read the outputs.
 * `unused` lists candidates: framework entry points, configuration-wired code
   and other repositories can still use them.
 * Token counts are estimates (about 5-10% of common tokenizers).
+
+## Related skills
+
+`context-engineering` (principles and a router), `context-budgeting` (fitting a
+pack into a window and keeping prefixes cacheable), `context-compaction`
+(summaries and handoffs), `agent-tool-design` (lints this server's own tool
+list: `tool_lint.py --mcp "python3 scripts/ctx_mcp.py --repo <path>"`).

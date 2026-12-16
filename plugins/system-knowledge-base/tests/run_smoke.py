@@ -4,7 +4,8 @@
 Builds the fictional fixture estate, runs every deterministic phase and every
 packet planner and the context toolkit (CLI and MCP server), drops in
 simulated analyst outputs (see simulate_analysts.py), then merges, validates
-and renders the HTML report. Fails on any validation error, missing section,
+and renders the HTML report. Finally runs run_context_skills.py, which
+exercises the context-engineering and agent skill scripts. Fails on any validation error, missing section,
 unresolved cloud wiring, secret leak or change to the analysed repositories.
 
 Usage: python3 run_smoke.py [work-dir]      (default: a new temporary dir)
@@ -230,6 +231,12 @@ def main(base):
             if leak in text:
                 failures.append("report contains sensitive text: %s" % leak)
         print("report  %s (%.0f KB, %d detail templates)" % (path, len(text.encode("utf-8")) / 1024.0, chk.templates))
+
+    res = subprocess.run([sys.executable, os.path.join(HERE, "run_context_skills.py"), os.path.join(base, "context-skills")],
+                         capture_output=True, text=True, timeout=900)
+    print(res.stdout.rstrip())
+    if res.returncode != 0:
+        failures.append("context and agent skill checks failed (see above)")
 
     if failures:
         print("\nSMOKE TEST FAILED")

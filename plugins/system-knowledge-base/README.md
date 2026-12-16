@@ -1,4 +1,4 @@
-# System knowledge base and context toolkit
+# System knowledge base and context engineering toolkit
 
 Skills and a standard-library Python toolkit that turn an existing software
 estate into **knowledge people and coding agents can use**:
@@ -8,7 +8,12 @@ estate into **knowledge people and coding agents can use**:
 2. a **context engineering toolkit** that gives any agent (or engineer)
    exactly the code context a task needs: ranked repository maps, outlines,
    search and navigation, change impact, task packs, repository packs for
-   long-context models, AGENTS.md files and an MCP server.
+   long-context models, AGENTS.md files and an MCP server; and
+3. **context engineering and agent skills** for building and running agents
+   well: diagnosing and budgeting context windows, compaction and handoffs,
+   memory, multi-agent briefs and contracts, tool design, evaluation,
+   improvement loops and harnesses, instruction-surface security, and
+   project planning with cost estimates. Each ships a small stdlib script.
 
 The estate can be large: many repositories (front ends, gateways, services,
 Python services and scripts, Airflow DAGs, Lambda and Glue jobs, batch jobs,
@@ -58,6 +63,22 @@ with a redacted excerpt, or the document section with a quote.
 | `kb-verification` | Citation validation and sceptic verifiers for high-impact statements. |
 | `kb-html-report` | Narrative writing and the HTML document. |
 | `context-toolkit` | Code index, maps, search, navigation, impact, task and repository packs, AGENTS.md and memory-bank generation, knowledge-base packs, MCP server. Works on any repository, and on a knowledge-base workspace. |
+
+### Context engineering and agent skills
+
+| Skill | Role | Script |
+|---|---|---|
+| `context-engineering` | Hub: what a context window holds, the principles, and which skill to use for a problem. Shared parsing for the scripts below. | `ctxio.py` |
+| `context-diagnosis` | Find why an agent went wrong from its context: buried instructions, duplicates, stale copies, clashing rules, loops, unsupported claims, distractors. | `context_lint.py` |
+| `context-budgeting` | Measure where tokens go, plan a budget per part of the window, mask old tool output, keep cacheable prefixes stable. | `context_budget.py` |
+| `context-compaction` | Structured summaries and handoffs, the facts they must keep, probe questions to test them, compaction policies, agents that edit their own context. | `compaction_kit.py` |
+| `agent-memory` | Memory that outlives a session: temporal facts with supersession, beliefs and intentions, file-based offloading, consolidation, forgetting. | `memory_store.py` |
+| `agent-orchestration` | Single vs multi-agent, task briefs for long or delegated work, handoff contracts, briefing workers well. | `brief_lint.py` |
+| `agent-tool-design` | Tool names, descriptions, parameters, outputs and errors that models use correctly; lint tool sets or a live MCP server. | `tool_lint.py` |
+| `agent-evaluation` | Test sets, deterministic checks, model judges with bias controls, comparing versions with confidence intervals, judge calibration. | `eval_kit.py` |
+| `agent-harness` | The loop, permissions and logs around an agent; unattended improvement loops with acceptance gates; hosted agents in sandboxes. | `run_ledger.py` |
+| `instruction-security` | Find, scan and lock the files agents load or run automatically (instruction files, settings, tool servers, hooks, skills, auto-run tasks). | `surface_audit.py` |
+| `llm-project-planning` | Task-model fit, proving the core step by hand, staged file pipelines, structured outputs, cost and run-time estimates from your own prices. | `pipeline_cost.py` |
 
 ## How it works
 
@@ -109,6 +130,17 @@ python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo pack --out /t
 python3 skills/kb-orchestrator/scripts/kbtool.py --help
 ```
 
+Context engineering and agent scripts, for example:
+
+```bash
+S=skills
+python3 $S/context-diagnosis/scripts/context_lint.py transcript.json --task "fix the refund limit"
+python3 $S/context-budgeting/scripts/context_budget.py measure transcript.json
+python3 $S/agent-tool-design/scripts/tool_lint.py --mcp "python3 $S/context-toolkit/scripts/ctx_mcp.py --repo /path/to/repo"
+python3 -I $S/instruction-security/scripts/surface_audit.py scan /path/to/repo --fail-on high
+python3 $S/llm-project-planning/scripts/pipeline_cost.py template --out /work/plan/spec.json
+```
+
 **As an MCP server** for any MCP-capable agent:
 `python3 skills/context-toolkit/scripts/ctx_mcp.py --workspace <kb-workspace>`
 (or `--repo <path>`), stdio transport.
@@ -148,7 +180,9 @@ Word and a Jira CSV. It runs every deterministic phase, every packet planner
 and the context toolkit, drops in simulated analyst outputs
 (`tests/simulate_analysts.py`), then merges, validates and renders the
 report. It fails on any validation error, missing section, unresolved cloud
-wiring, external resource, secret, or personal data in the workspace.
+wiring, external resource, secret, or personal data in the workspace. It then
+runs `tests/run_context_skills.py`, which exercises every context engineering
+and agent script on generated fixtures (also runnable on its own).
 
 ## Example
 
@@ -167,6 +201,10 @@ system-knowledge-base/
     context-toolkit/           SKILL.md, references/recipes.md, scripts/ctx.py, scripts/ctx_mcp.py
     kb-census/ kb-code-mining/ kb-integration-mapping/ kb-docs-ingestion/ kb-functional-synthesis/
     kb-lifecycle-audit/ kb-context-map/ kb-verification/ kb-html-report/      SKILL.md + references/
-  tests/                       make_fixture.py, simulate_analysts.py, run_smoke.py
+    context-engineering/       SKILL.md (hub), references/, scripts/ctxio.py (shared by the scripts below)
+    context-diagnosis/ context-budgeting/ context-compaction/ agent-memory/ agent-orchestration/
+    agent-tool-design/ agent-evaluation/ agent-harness/ instruction-security/ llm-project-planning/
+                               SKILL.md + references/ + scripts/<one tool>.py
+  tests/                       make_fixture.py, simulate_analysts.py, run_smoke.py, run_context_skills.py
   examples/                    sample report (fictional estate)
 ```

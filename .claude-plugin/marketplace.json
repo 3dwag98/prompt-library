@@ -4,15 +4,15 @@
     "name": "prompt-library maintainers"
   },
   "metadata": {
-    "description": "Prompts and Claude Code skills for understanding and documenting existing software systems.",
+    "description": "Prompts and Claude Code skills for understanding and documenting existing software systems, and for context engineering with agents.",
     "version": "1.0.0"
   },
   "plugins": [
     {
       "name": "system-knowledge-base",
       "source": "./plugins/system-knowledge-base",
-      "description": "Code-first knowledge base and context engineering toolkit for existing software estates (many repositories, Python, Airflow, AWS Terraform, plus SOPs, wiki and Jira): an analyst swarm builds a professional offline HTML knowledge base with lifecycles, risks, context map and cloud wiring; a context toolkit and MCP server give coding agents ranked maps, search, navigation, change impact, task packs and repository packs.",
-      "version": "2.0.0",
+      "description": "Code-first knowledge base and context engineering toolkit for existing software estates (many repositories, Python, Airflow, AWS Terraform, plus SOPs, wiki and Jira): an analyst swarm builds a professional offline HTML knowledge base with lifecycles, risks, context map and cloud wiring; a context toolkit and MCP server give coding agents ranked maps, search, navigation, change impact, task packs and repository packs; and context engineering and agent skills cover context diagnosis, budgeting and compaction, memory, multi-agent briefs, tool design, evaluation, harnesses and improvement loops, instruction-surface security and project cost planning.",
+      "version": "2.1.0",
       "category": "documentation",
       "keywords": [
         "knowledge-base",
@@ -24,7 +24,17 @@
         "airflow",
         "terraform",
         "aws",
-        "mcp"
+        "mcp",
+        "agents",
+        "context-window",
+        "compaction",
+        "agent-memory",
+        "multi-agent",
+        "tool-design",
+        "evaluation",
+        "llm-as-judge",
+        "agent-harness",
+        "prompt-security"
       ]
     }
   ]
