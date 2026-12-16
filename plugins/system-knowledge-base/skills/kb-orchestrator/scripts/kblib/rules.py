@@ -546,8 +546,16 @@ def _jvm_data(ctx):
             }, cm.end(), "jvm.entity")
     for m in re.finditer(r"interface\s+(\w+)\s+extends\s+(?:Jpa|Crud|PagingAndSorting|Mongo|Reactive\w*|R2dbc|ListCrud)Repository\s*<\s*(\w+)", t):
         ctx.emit("repository", m.start(), {"name": m.group(1), "entity": m.group(2)}, m.end(), "jvm.repository")
-        for qm in re.finditer(r"\b(find|read|get|query|count|exists|delete|remove|save)\w*By\w*\s*\(", t):
-            pass
+        for qm in re.finditer(r"\b(find|read|get|query|count|exists|delete|remove|stream)(?:All|First\d*|Top\d*|Distinct)?By(\w+?)\s*\(", t):
+            crit = re.sub(r"(OrderBy\w+)$", "", qm.group(2))
+            cols = []
+            for part in re.split(r"And|Or", crit):
+                part = re.sub(r"(IsNull|IsNotNull|NotNull|Null|Not|In|NotIn|Between|LessThanEqual|LessThan|GreaterThanEqual|GreaterThan|Before|After|Like|Containing|StartingWith|EndingWith|IgnoreCase|True|False|Is|Equals)$", "", part)
+                if part:
+                    cols.append(re.sub(r"(?<!^)([A-Z])", r"_\1", part).lower())
+            if cols:
+                ctx.emit("data_access", qm.start(), {"op": "delete" if qm.group(1) in ("delete", "remove") else "read", "entity": m.group(2),
+                                                     "via": "spring-data", "where": cols, "method": qm.group(0).rstrip("( ")}, qm.end(), "jvm.derived-query")
     for m in re.finditer(r"@Query\s*\(\s*(?:value\s*=\s*)?\"((?:[^\"\\]|\\.)*)\"", t):
         _emit_sql(ctx, m.group(1), m.start(), m.end(), "jvm.query")
     if "jdbcTemplate" in t or "JdbcTemplate" in t or "createNativeQuery" in t or "prepareStatement" in t or "createQuery" in t:
@@ -610,9 +618,99 @@ def _jvm_fields(t, start):
     return fields
 
 
+_SQL_IDENT = re.compile(r"^[\w\".\[\]`]+$")
+_SQL_FUNCS = {"count", "sum", "min", "max", "avg", "coalesce", "nvl", "case", "distinct", "cast", "lower", "upper", "now", "current_timestamp"}
+
+
+def _col(c):
+    c = c.strip().strip("\"[]`")
+    c = re.split(r"\s+as\s+|\s+", c, flags=re.I)[0]
+    if "." in c:
+        c = c.split(".")[-1]
+    c = c.strip("\"[]`")
+    if not c or c == "*" or c.lower() in SQL_KEYWORDS or c.lower() in _SQL_FUNCS or not re.match(r"^[A-Za-z_]\w*$", c):
+        return None
+    return c
+
+
+def _lit(v):
+    v = v.strip()
+    m = re.match(r"^'([^']*)'$|^\"([^\"]*)\"$", v)
+    if m:
+        return m.group(1) if m.group(1) is not None else m.group(2)
+    if re.match(r"^-?\d+(\.\d+)?$", v):
+        return v
+    if re.match(r"^[A-Za-z_]\w*\.[A-Z][A-Z0-9_]+$", v):
+        return v.split(".")[-1]
+    return None
+
+
+def _sql_columns(op, s):
+    """Columns read, written and filtered by one SQL statement, with literal values."""
+    out = {"columns": [], "where": [], "set_values": {}, "where_values": {}}
+    m = re.search(r"(?i)\bwhere\b(.*?)(?:\border\s+by\b|\bgroup\s+by\b|\blimit\b|\breturning\b|$)", s)
+    if m:
+        for cm in re.finditer(r"([\w.\"`\[\]]+)\s*(=|<>|!=|>=|<=|>|<|\bin\b|\blike\b|\bis\b)\s*(\([^)]*\)|'[^']*'|[\w.:?$]+)", m.group(1), re.I):
+            c = _col(cm.group(1))
+            if not c:
+                continue
+            if c not in out["where"]:
+                out["where"].append(c)
+            if cm.group(2) == "=":
+                v = _lit(cm.group(3))
+                if v is not None:
+                    out["where_values"].setdefault(c, []).append(v)
+            elif cm.group(2).lower() == "in" and cm.group(3).startswith("("):
+                vals = [_lit(x) for x in cm.group(3)[1:-1].split(",")]
+                vals = [v for v in vals if v is not None]
+                if vals:
+                    out["where_values"].setdefault(c, []).extend(vals)
+    aliases = {a.lower() for a in re.findall(r"(?i)\b(?:from|join)\s+[\w.\"`\[\]]+\s+(?:as\s+)?(\w+)", s)
+               if a.lower() not in ("where", "join", "inner", "left", "right", "outer", "on", "order", "group", "limit", "set", "cross", "full")}
+    if aliases:
+        out["where"] = [c for c in out["where"] if c.lower() not in aliases]
+        out["where_values"] = {c: v for c, v in out["where_values"].items() if c.lower() not in aliases}
+    if op == "read":
+        sm = re.search(r"(?i)\bselect\s+(.*?)\s+from\b", s)
+        if sm:
+            for part in _split_top(sm.group(1)):
+                c = _col(part)
+                if c and c not in out["columns"] and c.lower() not in aliases:
+                    out["columns"].append(c)
+    elif op == "insert":
+        im = re.search(r"(?i)\binsert\s+into\s+[\w.\"\[\]`]+\s*\(([^)]*)\)\s*values\s*\((.*)\)", s)
+        if im:
+            cols = [_col(c) for c in im.group(1).split(",")]
+            vals = _split_top(im.group(2))
+            for i, c in enumerate(cols):
+                if c:
+                    out["columns"].append(c)
+                    if i < len(vals) and _lit(vals[i]) is not None:
+                        out["set_values"][c] = _lit(vals[i])
+    elif op == "update":
+        um = re.search(r"(?i)\bset\s+(.*?)(?:\bwhere\b|$)", s)
+        if um:
+            for part in _split_top(um.group(1)):
+                if "=" not in part:
+                    continue
+                c, _, v = part.partition("=")
+                c = _col(c)
+                if c:
+                    out["columns"].append(c)
+                    if _lit(v) is not None:
+                        out["set_values"][c] = _lit(v)
+    return {k: v for k, v in out.items() if v}
+
+
+STATUS_COL_RE = re.compile(r"(?i)^(status|state|stage|phase|.*_status|.*_state|.*status)$")
+
+
 def _emit_sql(ctx, sql, start, end, rule):
     s = re.sub(r"\s+", " ", sql)
     found = False
+    lead = re.match(r"(?i)\s*(?:with\b.*?\)\s*)?(select|insert|update|delete|merge)\b", s)
+    main_op = {"select": "read"}.get(lead.group(1).lower(), lead.group(1).lower()) if lead else "read"
+    main_done = [False]
     for op, rx in (("insert", r"(?i)\binsert\s+into\s+([\w.\"\[\]`]+)"),
                    ("update", r"(?i)\bupdate\s+([\w.\"\[\]`]+)\s+set\b"),
                    ("delete", r"(?i)\bdelete\s+from\s+([\w.\"\[\]`]+)"),
@@ -626,7 +724,17 @@ def _emit_sql(ctx, sql, start, end, rule):
             if op == "read" and re.search(r"(?i)\bdelete\s+from\s+" + re.escape(m.group(1)), s):
                 continue
             found = True
-            ctx.emit("data_access", start, {"op": op, "table": tbl, "via": "sql", "sql": s[:200]}, end, rule)
+            cols = {}
+            if not main_done[0] and op == main_op:
+                cols = _sql_columns(op, s)
+                main_done[0] = True
+            data = {"op": op, "table": tbl, "via": "sql", "sql": s[:200]}
+            data.update(cols)
+            ctx.emit("data_access", start, data, end, rule)
+            for c, v in (cols.get("set_values") or {}).items():
+                if STATUS_COL_RE.match(c):
+                    frm = (cols.get("where_values") or {}).get(c)
+                    ctx.emit("status_transition", start, {"target": c, "table": tbl, "value": v, "from": frm, "via": "sql-" + op}, end, rule + "-status")
     return found
 
 
@@ -679,8 +787,8 @@ def _jvm_rules(ctx):
         vals = [re.match(r"\s*([A-Z][A-Z0-9_]*)", v).group(1) for v in m.group(2).split(",") if re.match(r"\s*(@\w+\s*)?([A-Z][A-Z0-9_]*)", v) and re.match(r"\s*([A-Z][A-Z0-9_]*)", v)]
         if vals:
             ctx.emit("status_enum", m.start(), {"name": m.group(1), "values": vals[:60]}, m.end(), "jvm.enum")
-    for m in re.finditer(r"\.set(Status|State|Stage|Phase)\s*\(\s*(\w+)\.(\w+)\s*\)", t):
-        ctx.emit("status_transition", m.start(), {"target": m.group(1).lower(), "enum": m.group(2), "value": m.group(3),
+    for m in re.finditer(r"\b(\w+)\.set(Status|State|Stage|Phase)\s*\(\s*(\w+)\.(\w+)\s*\)", t):
+        ctx.emit("status_transition", m.start(), {"target": m.group(2).lower(), "owner": m.group(1), "enum": m.group(3), "value": m.group(4),
                                                   "method": _enclosing_back(t, m.start())}, m.end(), "jvm.status-set")
 
 
@@ -1102,6 +1210,7 @@ def rules_js(ctx):
     _js_data(ctx)
     _js_ui(ctx)
     _js_rules(ctx)
+    _js_status(ctx)
 
 
 def _strip_route_groups(p):
@@ -1229,6 +1338,18 @@ def _component_name(ctx):
     if m:
         return m.group(1)
     return ctx.rel.rsplit("/", 1)[-1]
+
+
+def _js_status(ctx):
+    t = ctx.text
+    if not re.search(r"\b(status|state|stage)\b", t):
+        return
+    for m in re.finditer(r"\b(\w+)\.(status|state|stage|phase)\s*=\s*(?:(\w+)\.([A-Z][A-Z0-9_]*)|['\"]([\w\-]+)['\"])(?!\s*[=])", t):
+        ctx.emit("status_transition", m.start(), {"target": m.group(2), "owner": m.group(1), "enum": m.group(3), "value": m.group(4) or m.group(5)},
+                 m.end(), "js.status-set")
+    for m in re.finditer(r"\.(update|updateOne|updateMany|findByIdAndUpdate|set|save|create|insert)\w*\s*\(([^;]{0,300}?)\b(status|state|stage)\s*:\s*['\"]([\w\-]+)['\"]", t):
+        ctx.emit("status_transition", m.start(), {"target": m.group(3), "value": m.group(4), "via": m.group(1)},
+                 m.end(), "js.status-update")
 
 
 def _js_rules(ctx):
@@ -1390,6 +1511,38 @@ def rules_python(ctx):
                                             "orm": "Django ORM" if "models.Model" in m.group(0) else "SQLAlchemy/ODM", "fields": fields[:80]}, m.end(), "py.model")
     for m in re.finditer(r"['\"]{1,3}\s*((?:SELECT|INSERT|UPDATE|DELETE)\s[^'\"]{10,})['\"]{1,3}", t, re.I):
         _emit_sql(ctx, m.group(1), m.start(), m.end(), "py.sql")
+    if "op.create_table" in t or "op.add_column" in t:
+        for m, args, end in _iter_calls(t, re.compile(r"\bop\.(create_table|add_column)\b")):
+            parts = _split_top(args)
+            if not parts:
+                continue
+            table = (_lits(parts[0]) or [None])[0]
+            cols = []
+            for cm in re.finditer(r"(?:sa\.)?Column\(\s*['\"](\w+)['\"]\s*,\s*(?:sa\.)?(\w+)(?:\([^)]*\))?([^)]*)", args):
+                c = {"name": cm.group(1), "type": cm.group(2)}
+                if "primary_key=True" in cm.group(3):
+                    c["key"] = "PK"
+                if "nullable=False" in cm.group(3):
+                    c["required"] = True
+                fk = re.search(r"ForeignKey\(\s*['\"]([\w.]+)", cm.group(3))
+                if fk:
+                    c.update({"relation": "FK", "target": fk.group(1).split(".")[0]})
+                cols.append(c)
+            if table:
+                ctx.emit("data_table", m.start(), {"table": table, "columns": cols, "source": "alembic"}, end, "py.alembic")
+    for m in re.finditer(r"\b([A-Z]\w+)\.objects\.(filter|exclude|get|update|create|get_or_create|update_or_create)\(([^)]*)\)", t):
+        kw = re.findall(r"(\w+?)(?:__\w+)?\s*=\s*([^,]+)", m.group(3))
+        if not kw:
+            continue
+        op = "update" if m.group(2) in ("update",) else ("insert" if m.group(2) in ("create", "get_or_create") else "read")
+        data = {"op": op, "entity": m.group(1), "via": "django-orm", "columns": sorted({k for k, _ in kw})}
+        if op == "read":
+            data["where"] = data.pop("columns")
+        else:
+            sv = {k: _lit(v) for k, v in kw if _lit(v) is not None}
+            if sv:
+                data["set_values"] = sv
+        ctx.emit("data_access", m.start(), data, m.end(), "py.django-orm")
     for m in re.finditer(r"\.objects\.(filter|get|create|update|delete|all|exclude|bulk_create|get_or_create|update_or_create)\b", t):
         pass  # model-level reads/writes are summarised by agents (too noisy for facts)
     # security / rules
@@ -1405,8 +1558,9 @@ def rules_python(ctx):
             ctx.emit("status_enum", m.start(), {"name": m.group(1), "values": vals[:60]}, m.end(), "py.enum")
     for m in re.finditer(r"(?m)^([A-Z][A-Z0-9_]*(?:LIMIT|MAX|MIN|THRESHOLD|RATE|FEE|DAYS|HOURS|PERCENT|TAX|DISCOUNT|PENALTY|AMOUNT|GRACE|EXPIRY|TTL|RETRIES|ATTEMPTS|QUOTA|SLA)[A-Z0-9_]*)\s*=\s*([^\n#]{1,60})", t):
         ctx.emit("business_constant", m.start(), {"name": m.group(1), "value": m.group(2).strip()}, m.end(), "py.business-constant")
-    for m in re.finditer(r"\.(status|state|stage)\s*=\s*([\w.]+\.[A-Z_]+|['\"][\w\-]+['\"])", t):
-        ctx.emit("status_transition", m.start(), {"target": m.group(1), "value": m.group(2).strip("'\"").split(".")[-1]}, m.end(), "py.status-set")
+    for m in re.finditer(r"\b(\w+)\.(status|state|stage|phase)\s*=\s*([\w.]+\.[A-Z_]+|['\"][\w\-]+['\"])", t):
+        ctx.emit("status_transition", m.start(), {"target": m.group(2), "owner": m.group(1), "value": m.group(3).strip("'\"").split(".")[-1],
+                                                  "method": _py_func(t, m.start())}, m.end(), "py.status-set")
     for m in re.finditer(r"os\.environ(?:\.get)?\s*[\[(]\s*['\"]([A-Z_][A-Z0-9_]*)['\"]|os\.getenv\s*\(\s*['\"]([A-Z_][A-Z0-9_]*)['\"]|env\(\s*['\"]([A-Z_][A-Z0-9_]*)['\"]", t):
         ctx.emit("env_var", m.start(), {"name": m.group(1) or m.group(2) or m.group(3)}, m.end(), "py.env")
     if "send_mail" in t or "EmailMessage" in t or "smtplib" in t:
@@ -1583,10 +1737,21 @@ def rules_sql(ctx):
                 ck = re.search(r"(?i)check\s*\((.*)\)", rest)
                 if ck:
                     c["check"] = ck.group(1)[:120]
+                df = re.search(r"(?i)default\s+('[^']*'|-?\d+(?:\.\d+)?|\w+)", rest)
+                if df:
+                    c["default"] = df.group(1).strip("'")
                 cols.append(c)
         ctx.emit("data_table", m.start(), {"table": m.group(1).strip("\"[]`"), "columns": cols[:120], "references": refs[:60]}, end, "sql.create-table")
     for m in re.finditer(r"(?i)alter\s+table\s+([\w.\"\[\]`]+)\s+add\s+(?:constraint\s+\w+\s+)?foreign\s+key\s*\(([^)]*)\)\s*references\s+([\w.\"\[\]`]+)", t):
         ctx.emit("data_table", m.start(), {"table": m.group(1).strip("\"[]`"), "references": [{"columns": m.group(2), "table": m.group(3).strip("\"[]`")}]}, m.end(), "sql.alter-fk")
+    for m in re.finditer(r"(?i)alter\s+table\s+([\w.\"\[\]`]+)\s+add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(?!constraint|foreign|primary|unique|index|check)([\w\"`]+)\s+(\w+(?:\s*\([^)]*\))?)([^;,]*)", t):
+        c = {"name": m.group(2).strip("\"`"), "type": m.group(3)}
+        if re.search(r"(?i)not\s+null", m.group(4)):
+            c["required"] = True
+        rf = re.search(r"(?i)references\s+([\w.\"\[\]`]+)", m.group(4))
+        if rf:
+            c.update({"relation": "FK", "target": rf.group(1).strip("\"[]`")})
+        ctx.emit("data_table", m.start(), {"table": m.group(1).strip("\"[]`"), "columns": [c], "source": "migration"}, m.end(), "sql.add-column")
     for m in re.finditer(r"(?i)create\s+(?:or\s+replace\s+|or\s+alter\s+)?(procedure|function|trigger|view|package(?:\s+body)?|materialized\s+view)\s+([\w.\"\[\]`]+)", t):
         ctx.emit("stored_procedure", m.start(), {"name": m.group(2).strip("\"[]`"), "kind": m.group(1).lower(), "action": "define"}, m.end(), "sql.routine")
     for m in re.finditer(r"(?i)create\s+(?:unique\s+)?index\s+(\w+)\s+on\s+([\w.\"\[\]`]+)", t):

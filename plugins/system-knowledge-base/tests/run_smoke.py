@@ -122,6 +122,125 @@ class _Check(HTMLParser):
                 self.external.append(v)
 
 
+def check_branch_and_memory(ws, failures):
+    """Master is analysed even with a feature branch checked out; context given at init is saved."""
+    man = json.load(open(os.path.join(ws, "snapshots", "manifest.json"), encoding="utf-8"))
+    rows = {r.get("name") or r.get("repo"): r for r in (man.get("repos") if isinstance(man, dict) else man) or []}
+    pay = rows.get("payment-service") or {}
+    if pay.get("ref") != "master" or pay.get("snapshot") != "archive":
+        failures.append("payment-service not analysed on an exported master snapshot: %s" % {k: pay.get(k) for k in ("ref", "snapshot")})
+    res = subprocess.run([sys.executable, KBTOOL, "--workspace", ws, "report", "--out", os.path.join(pay.get("source_path") or "", "kb.html")],
+                         capture_output=True, text=True)
+    if res.returncode == 0 or os.path.exists(os.path.join(pay.get("source_path") or "", "kb.html")):
+        failures.append("report --out into the developer's working copy was not refused")
+    for root, _, files in os.walk(os.path.join(ws, "snapshots")):
+        if "express.py" in files:
+            failures.append("feature-branch file exported into the snapshot: %s" % root)
+    for sub in ("scan", "ctx"):
+        for root, _, files in os.walk(os.path.join(ws, sub)):
+            for f in files:
+                if "express_refund_unmerged" in open(os.path.join(root, f), encoding="utf-8", errors="ignore").read():
+                    failures.append("feature-branch code reached %s/%s" % (sub, f))
+                    break
+    mem = os.path.join(ws, "memory")
+    ctxt = open(os.path.join(mem, "context.jsonl"), encoding="utf-8").read() if os.path.isfile(os.path.join(mem, "context.jsonl")) else ""
+    if "approval limit" not in ctxt or "Analysis branch: master" not in ctxt:
+        failures.append("context given in the config was not saved to memory")
+    run(ws, "remember", "--kind", "scope", "Order cancellation is the first topic the product owner wants analysed.")
+    run(ws, "remember", "--kind", "scope", "Order cancellation is the first topic the product owner wants analysed.")
+    if open(os.path.join(mem, "context.jsonl"), encoding="utf-8").read().count("first topic the product owner") != 1:
+        failures.append("remember saved the same context twice")
+    run(ws, "correct", "Refunds above 500 are approved in the back office tool, not in this estate.", "--about", "BR-refund-approval-limit")
+    run(ws, "lesson", "--category", "citation", "--trigger", "citing interface query methods",
+        "--lesson", "Cite the @Query line and the method together; the query is the behaviour.", "--phase", "code")
+    out = run(ws, "lessons")
+    if "@Query" not in out or "correct" not in out.lower():
+        failures.append("lessons do not list the recorded lesson and the correction")
+    out = run(ws, "recall")
+    if not os.path.isfile(os.path.join(mem, "RECALL.md")) or "approval limit" not in out:
+        failures.append("recall briefing missing or without saved context")
+    print("memory  context, dedupe, correction, lesson, recall; master snapshot for payment-service (%s)" % pay.get("commit", "")[:10])
+
+
+def check_data_and_states(ws, failures):
+    """Data dictionary columns with the functions using them; lifecycles mined from code with guards."""
+    dm = json.load(open(os.path.join(ws, "insights", "data_model.json"), encoding="utf-8"))
+    orders = next((t for t in dm.get("tables", []) if t.get("name") == "orders"), {})
+    cols = {c["name"]: c for c in orders.get("columns", [])}
+    for c in ("order_id", "status", "created_at"):
+        if c not in cols:
+            failures.append("data dictionary: orders.%s missing" % c)
+    writers = {u.get("function") for u in (cols.get("status") or {}).get("written_by", [])}
+    filters = {u.get("function") for u in (cols.get("status") or {}).get("filtered_by", [])}
+    readers = {u.get("system") for u in (cols.get("status") or {}).get("read_by", [])}
+    if "OrderService.cancel" not in writers or "OrderRepository.findUnpaidOlderThanHours" not in filters or "reporting-batch" not in readers:
+        failures.append("data dictionary: orders.status users incomplete (writers %s, filters %s, readers %s)" % (sorted(writers), sorted(filters), sorted(readers)))
+    if any(c in cols for c in ("o",)) or any(t.get("name") == "order" for t in dm.get("tables", [])):
+        failures.append("data dictionary: a query alias or entity name was taken for a column or table")
+    sm = json.load(open(os.path.join(ws, "insights", "state_machines.json"), encoding="utf-8"))
+    om = next((m for m in sm.get("machines", []) if m.get("system") == "order-service" and "status" in (m.get("field") or "")), {})
+    tr = {(t["from"], t["to"]): t for t in om.get("transitions", [])}
+    if "blocked only from SHIPPED" not in ((tr.get(("PAID", "CANCELLED")) or {}).get("guard_enforcement") or ""):
+        failures.append("mined lifecycle: PAID -> CANCELLED guard not 'blocked only from SHIPPED': %s" % sorted(tr))
+    if "query" not in ((tr.get(("NEW", "CANCELLED")) or {}).get("guard_enforcement") or ""):
+        failures.append("mined lifecycle: NEW -> CANCELLED not tied to the query filter")
+    if ("SHIPPED", "CANCELLED") in tr:
+        failures.append("mined lifecycle: SHIPPED -> CANCELLED present although the code rejects it")
+    if not any("never set" in a for a in om.get("anomalies", [])):
+        failures.append("mined lifecycle: 'declared but never set' gap not reported")
+    print("data    orders: %d columns; mined lifecycles: %d" % (len(cols), len(sm.get("machines", []))))
+
+
+def check_topics(ws, fx, failures):
+    """Topic and section deep-dives: footprint, impact, packets, a simulated analyst, merge."""
+    out = run(ws, "topic", "--name", "order cancellation")
+    fp = json.load(open(os.path.join(ws, "topics", "order-cancellation", "footprint.json"), encoding="utf-8"))
+    funcs = {fn["qual"] for f in fp["code"] for fn in f["functions"]}
+    for want in ("OrderService.cancel", "OrderService.cancelUnpaidOrders", "OrderController.cancel", "OrderRepository.findUnpaidOlderThanHours"):
+        if want not in funcs:
+            failures.append("topic footprint: %s missing" % want)
+    for unwanted in ("OrderService.create", "OrderController.list", "create_refund"):
+        if unwanted in funcs:
+            failures.append("topic footprint too broad: %s included" % unwanted)
+    if {x["name"] for x in fp["systems"]} != {"order-service", "order-web"}:
+        failures.append("topic systems: %s" % fp["systems"])
+    if not any(c["system"] == "reporting-batch" for c in fp["impact"]["data_consumers"]):
+        failures.append("topic impact: reporting-batch reading orders.status not found")
+    if not fp["impact"]["schedules"]:
+        failures.append("topic impact: the auto-cancel schedule not found")
+    if not os.listdir(os.path.join(ws, "packets", "topic")):
+        failures.append("topic packets not written")
+    mds = sorted(f for f in os.listdir(os.path.join(ws, "packets", "topic")) if f.endswith(".md"))
+    pk = open(os.path.join(ws, "packets", "topic", mds[0]), encoding="utf-8").read() if mds else ""
+    if "Saved context and lessons learned" not in pk or "topic-analyst-brief.md" not in pk:
+        failures.append("topic packet lacks the brief or the saved context and lessons")
+    res = subprocess.run([sys.executable, os.path.join(HERE, "simulate_analysts.py"), ws, fx, "--topic", "order-cancellation"],
+                         capture_output=True, text=True)
+    if res.returncode != 0:
+        failures.append("simulated topic analyst failed: %s" % res.stderr[-300:])
+    else:
+        outp = res.stdout.strip().splitlines()[-1]
+        chk = subprocess.run([sys.executable, KBTOOL, "--workspace", ws, "check-output", outp, "--phase", "topic"], capture_output=True, text=True)
+        if chk.returncode != 0:
+            failures.append("topic output check: %s" % chk.stdout[-400:])
+    run(ws, "check", "--phase", "topic")
+    run(ws, "merge")
+    an = json.load(open(os.path.join(ws, "topics", "order-cancellation", "analysis.json"), encoding="utf-8"))
+    if len(an.get("walkthrough", [])) != 2 or len(an.get("impact", [])) != 2:
+        failures.append("topic analysis not merged: %d walk-throughs, %d impact notes" % (len(an.get("walkthrough", [])), len(an.get("impact", []))))
+    run(ws, "topic", "--name", "Payments module", "--include", "payment-service:app/**", "--no-plan")
+    sp = json.load(open(os.path.join(ws, "topics", "payments-module", "footprint.json"), encoding="utf-8"))
+    if sp.get("mode") != "section" or not any(u["system"] == "order-web" for u in sp["impact"]["upstream"]):
+        failures.append("section mode: mode %s, upstream %s" % (sp.get("mode"), [u["system"] for u in sp["impact"]["upstream"]]))
+    if any("express" in f["path"] for f in sp["code"]):
+        failures.append("section footprint includes feature-branch code")
+    lst = run(ws, "topics")
+    if "order-cancellation" not in lst or "payments-module" not in lst:
+        failures.append("topics list incomplete")
+    print("topics  order cancellation: %d functions, blast radius %s; payments section: %d files" % (
+        len(funcs), fp["impact"]["blast_radius"], len(sp["code"])))
+
+
 def main(base):
     os.makedirs(base, exist_ok=True)
     fx, ws = os.path.join(base, "fixture"), os.path.join(base, "workspace")
@@ -131,6 +250,8 @@ def main(base):
     run(ws, "init", "--config", os.path.join(fx, "kb.config.json"))
     for step in ("census", "scan", "index", "stitch", "ingest-docs", "ingest-jira", "git-trace", "insights", "merge"):
         run(ws, step)
+    check_branch_and_memory(ws, failures)
+    check_data_and_states(ws, failures)
     # every planner must run on the baseline knowledge base
     for phase in ("census", "code", "integration", "docs", "jira", "capability"):
         out = run(ws, "plan", "--phase", phase)
@@ -149,6 +270,7 @@ def main(base):
         out = run(ws, "plan", "--phase", phase)
         print("plan %-12s %s" % (phase, out.strip().splitlines()[-1] if out.strip() else ""))
     check_context_toolkit(ws, base, failures)
+    check_topics(ws, fx, failures)
     run(ws, "validate")
     run(ws, "report")
 
@@ -220,9 +342,9 @@ def main(base):
         text = open(path, encoding="utf-8").read()
         chk = _Check()
         chk.feed(text)
-        for sec in ("overview", "landscape", "context", "capabilities", "processes", "screens", "roles", "rules", "data", "lifecycles",
-                    "integrations", "apis", "jobs", "cloud", "config", "engineering", "docs", "jira", "glossary", "questions", "repos", "method",
-                    "fig-contexts", "fig-timeline", "fig-dags", "fig-cloud"):
+        for sec in ("overview", "architecture", "landscape", "context", "topics", "capabilities", "processes", "explorer", "screens", "roles",
+                    "rules", "data", "dictionary", "lifecycles", "integrations", "apis", "jobs", "cloud", "config", "engineering", "docs", "jira",
+                    "glossary", "questions", "repos", "memory", "method", "fig-contexts", "fig-timeline", "fig-dags", "fig-cloud"):
             if sec not in chk.ids:
                 failures.append("report section missing: %s" % sec)
         if chk.external:
@@ -230,7 +352,30 @@ def main(base):
         for leak in ("s3cr3t", "hunter2", "BEGIN PRIVATE KEY", "@larkspur.example"):
             if leak in text:
                 failures.append("report contains sensitive text: %s" % leak)
+        for want in ("kbd-arch", "class=\"trace", "order-cancellation.html", "express_refund_unmerged"):
+            present = want in text
+            if present != (want != "express_refund_unmerged"):
+                failures.append("report: %s %s" % (want, "missing" if not present else "present (feature-branch code leaked)"))
         print("report  %s (%.0f KB, %d detail templates)" % (path, len(text.encode("utf-8")) / 1024.0, chk.templates))
+        for slug, wants in (("order-cancellation", ("t-arch", "t-how", "t-impact", "t-data", "t-states", "Supervisor cancels an order",
+                                                     "OrderService.cancel", "orders")),
+                            ("payments-module", ("t-arch", "t-impact", "create_refund", "Order Desk"))):
+            tp = os.path.join(report, "topics", slug + ".html")
+            if not os.path.isfile(tp):
+                failures.append("topic document missing: %s" % slug)
+                continue
+            tt = open(tp, encoding="utf-8").read()
+            tchk = _Check()
+            tchk.feed(tt)
+            for w in wants:
+                if w not in tt and w not in tchk.ids:
+                    failures.append("topic document %s: %s missing" % (slug, w))
+            if tchk.external:
+                failures.append("topic document %s loads external resources" % slug)
+            for leak in ("s3cr3t", "@larkspur.example", "express_refund_unmerged"):
+                if leak in tt:
+                    failures.append("topic document %s contains %s" % (slug, leak))
+            print("topic   %s (%.0f KB)" % (tp, len(tt.encode("utf-8")) / 1024.0))
 
     res = subprocess.run([sys.executable, os.path.join(HERE, "run_context_skills.py"), os.path.join(base, "context-skills")],
                          capture_output=True, text=True, timeout=900)

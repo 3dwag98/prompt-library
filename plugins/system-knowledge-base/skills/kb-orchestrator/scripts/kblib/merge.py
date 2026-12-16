@@ -22,7 +22,7 @@ from .scanner import load_facts
 from .schema import CODE_EVIDENCE, DOC_EVIDENCE, PHASES, validate_output
 
 PHASE_RANK = {"scan": 0, "census": 1, "code": 2, "integration": 3, "docs": 4, "jira": 4, "capability": 5, "process": 6, "lifecycle": 7, "context": 8,
-              "verify": 9}
+              "verify": 9, "topic": 6}
 EVIDENCE_LIST_FIELDS = {"evidence"}
 UNION_LIST_FIELDS = {"tags", "systems", "actors", "roles", "consumers", "producers", "aliases", "synonyms", "code_identifiers", "users", "tech_stack",
                      "invariants", "conventions", "capabilities", "owned_data"}
@@ -42,6 +42,8 @@ class KB(object):
         self.field_rank = defaultdict(dict)  # (coll,id) -> field -> rank
         self.log = Counter()
         self.question_keys = {}
+        self.moved = {}  # id of an entry folded into another -> the id it lives under now
+        self.mined_machines = []  # copies of lifecycles mined from code, kept before analysts overlay them
 
     def upsert(self, coll, item, rank, source):
         key = item.get("key")
@@ -124,6 +126,24 @@ def baseline(ws, kb):
                               "kind": ext.get("kind", "external"), "description": ext.get("notes", ""), "code_available": False,
                               "status": "DOC_ONLY", "evidence": [{"type": "doc", "doc": "kb.config.json", "note": "declared by requester"}]}, 0, "config")
     facts = load_facts(ws)
+    data_model = read_json(ws.p("insights", "data_model.json"), {}) or {}
+    for t in data_model.get("tables", []):
+        system = (t.get("systems") or t.get("writers") or t.get("readers") or ["unknown"])[0]
+        ent = (t.get("entities") or [{}])[0]
+        cols = []
+        for c in t.get("columns", []):
+            cols.append({k: c.get(k) for k in ("name", "type", "key", "required", "default", "fk", "enum", "enum_values", "values_seen", "field",
+                                                "seen_in_code_only") if c.get(k) not in (None, "", [], False)})
+            cols[-1]["used"] = {"read": len(c.get("read_by") or []), "written": len(c.get("written_by") or []), "filtered": len(c.get("filtered_by") or [])}
+        kb.upsert("entities", {"key": "%s %s" % (system, t["name"]), "name": ent.get("name") or t["name"], "system": system, "table": t["name"],
+                               "orm": ", ".join(t.get("orm") or []) or None, "fields": cols, "references": t.get("references") or None,
+                               "readers": t.get("readers"), "writers": t.get("writers"), "shared_write": t.get("shared_write"),
+                               "status": "CONFIRMED" if t.get("evidence") else "INFERRED",
+                               "reasoning": None if t.get("evidence") else "Table seen only in queries; no definition found in the analysed code.",
+                               "evidence": t.get("evidence") or [{"type": "code", "repo": u["system"], "path": u["path"], "lines": [u["line"], u["line"]], "note": "query"}
+                                                                for c in t.get("columns", []) for u in (c.get("read_by") or c.get("written_by") or c.get("filtered_by") or [])[:1]][:3]
+                               or [{"type": "code", "repo": u["system"], "path": u["path"], "lines": [u["line"], u["line"]], "note": "query"} for u in (t.get("table_level_uses") or [])[:3]]},
+                  0, "datamodel")
     for f in facts:
         d = f["data"]
         cat = f["category"]
@@ -162,6 +182,8 @@ def baseline(ws, kb):
             kb.upsert("jobs", {"key": "%s %s" % (f["repo"], name), "name": name, "system": f["repo"], "schedule": d.get("schedule"),
                                "scheduler": d.get("scheduler"), "handler": d.get("handler"), "does": d.get("description"),
                                "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+        elif cat in ("data_entity", "data_table") and data_model:
+            continue
         elif cat in ("data_entity", "data_table"):
             table = d.get("table")
             name = d.get("name") or table
@@ -194,6 +216,15 @@ def baseline(ws, kb):
             kb.upsert("components", {"key": "%s %s" % (f["repo"], d["name"]), "name": d["name"], "system": f["repo"], "kind": d.get("kind"),
                                      "image": d.get("image"), "schedule": d.get("schedule"), "depends_on": d.get("depends_on"),
                                      "status": "CONFIRMED", "evidence": ev}, 0, "scan")
+    for m in (read_json(ws.p("insights", "state_machines.json"), {}) or {}).get("machines", []):
+        key = "%s %s" % (m["enum_system"], m["enum"]) if m.get("enum") and m.get("enum_system") else m["key"]
+        kb.upsert("state_machines", {"key": key, "name": m["name"], "kind": m["kind"], "system": m["system"], "systems": m["systems"],
+                                     "entity": m["entity"], "field": m["field"], "states": m["states"], "transitions": m["transitions"],
+                                     "writers": m["writers"], "anomalies_found": m["anomalies"], "status": m["status"], "reasoning": m["reasoning"],
+                                     "mined": True, "evidence": m["evidence"]}, 0, "statemine")
+        ent = kb.c["state_machines"].get(make_id("state_machines", key))
+        if ent is not None:
+            kb.mined_machines.append(json.loads(json.dumps(ent)))
     stitch = read_json(ws.p("stitch", "links.json"), {}) or {}
     fact_by_id = {f["id"]: f for f in facts}
 
@@ -341,6 +372,8 @@ def overlay(ws, kb, facts):
                     corrected[fv.get("fact")] = fv.get("note") or fv.get("reason")
             if phase == "verify":
                 verdicts.extend(data.get("verdicts", []) or [])
+            if phase == "topic" and data.get("topic") and not errs:
+                _collect_topic(ws, data, src)
             if phase == "narrative" and isinstance(data.get("narrative"), dict):
                 for k, v in data["narrative"].items():
                     if isinstance(v, dict):
@@ -411,6 +444,9 @@ def _resolve_ref(kb, coll, ref):
     eid = make_id(coll, r)
     if coll in kb.c and eid in kb.c[coll]:
         return eid
+    moved = getattr(kb, "moved", {}).get(eid) or getattr(kb, "moved", {}).get(r)
+    if moved and coll in kb.c and moved in kb.c[coll]:
+        return moved
     return None
 
 
@@ -543,6 +579,23 @@ def generate_questions(ws, kb, coverage):
         if l["match"] == "ambiguous":
             q("ambiguous:%s" % l["id"], "A call from '%s' to %s %s matches endpoints in several systems (%s). Which one is the real target?" % (
                 l["from_system"], l.get("method"), l.get("path"), ", ".join(l.get("candidates", []))), [], "ambiguity", "medium", "Tech Lead")
+    try:
+        from .memory import Memory
+        notes = Memory(ws).kb_corrections()
+    except Exception:
+        notes = []
+    index_all = {eid: coll for coll, items in kb.c.items() for eid in items}
+    for n in notes:
+        targets = [a for a in n.get("about", []) if a in index_all]
+        for a in targets:
+            kb.c[index_all[a]][a].setdefault("sme_notes", []).append({"kind": n["kind"], "text": n["text"], "id": n["id"], "at": n["at"]})
+        if n["kind"] == "correction":
+            q("correction:%s" % n["id"], "A person corrected this: \"%s\". Does the code confirm it?" % n["text"][:300], targets or n.get("about", []),
+              "correction", "high", "Tech Lead", detail="Saved context %s (%s)" % (n["id"], n["at"][:10]))
+    for r in ws.repos():
+        if r.get("ref_warning"):
+            q("branch:%s" % r["name"], "Repository '%s': %s. Which branch represents production behaviour?" % (r["name"], r["ref_warning"]),
+              [make_id("systems", r["name"])], "branch", "high", "Tech Lead")
     for pkt_phase, pk in (ws.state().get("phases") or {}).items():
         for pid, p in (pk.get("packets") or {}).items():
             if p.get("status") in ("failed",) and p.get("attempts", 0) >= 2:
@@ -683,10 +736,113 @@ def _context_extras(ws):
             "cloud": dict(st.get("cloud") or {}, edges=reg.get("edges", [])), "engineering": ins}
 
 
+def _collect_topic(ws, data, src):
+    """Gather topic analysts' walk-throughs and impact notes into topics/<slug>/analysis.json."""
+    slug = str(data["topic"])
+    path = ws.p("topics", slug, "analysis.json")
+    if not path.parent.exists():
+        return
+    cur = read_json(path, {}) or {}
+    if cur.get("_merge_run") != ws.state().get("_merge_run"):
+        cur = {"_merge_run": ws.state().get("_merge_run"), "walkthrough": [], "impact": [], "summaries": [], "packets": []}
+    cur["packets"].append(src)
+    if data.get("summary"):
+        cur["summaries"].append({"packet": src, "text": str(data["summary"])[:2000]})
+    seen = {(w.get("name"), w.get("system")) for w in cur["walkthrough"]}
+    for w in data.get("walkthrough") or []:
+        if isinstance(w, dict) and (w.get("name"), w.get("system")) not in seen:
+            cur["walkthrough"].append(dict(w, packet=src))
+    for im in data.get("impact") or []:
+        if isinstance(im, dict):
+            cur["impact"].append(dict(im, packet=src))
+    write_json(path, cur, indent=1)
+
+
+def _ent_norm(v):
+    parts = [x for x in re.split(r"[\s.:/]+", str(v or "").lower()) if x]
+    v = re.sub(r"[^a-z0-9]", "", parts[-1] if parts else "")
+    return v[:-1] if v.endswith("s") else v
+
+
+def _fold_into(a, m):
+    """Add what a mined lifecycle knows to entry a: states, transitions (enriching a matching
+    analyst transition with the code's guard and evidence), writers and gaps."""
+    names = {(x.get("name") if isinstance(x, dict) else x) for x in a.get("states") or []}
+    for st in m.get("states") or []:
+        nm = st.get("name") if isinstance(st, dict) else st
+        if nm not in names:
+            a.setdefault("states", []).append(st)
+            names.add(nm)
+    trans = a.setdefault("transitions", [])
+    for t in m.get("transitions") or []:
+        if not isinstance(t, dict):
+            continue
+        same = [x for x in trans if isinstance(x, dict) and x.get("from") == t.get("from") and x.get("to") == t.get("to")]
+        if not same and t.get("from") in ("(new)", "(start)"):
+            same = [x for x in trans if isinstance(x, dict) and x.get("from") in ("(new)", "(start)") and x.get("to") == t.get("to")]
+        if same:
+            for x in same:
+                for k in ("how", "guard", "guard_enforcement", "blocked", "except", "functions"):
+                    if t.get(k) and not x.get(k):
+                        x[k] = t[k]
+                if t.get("evidence"):
+                    have = {json.dumps(e, sort_keys=True) for e in x.get("evidence") or []}
+                    for e in t["evidence"]:
+                        if json.dumps(e, sort_keys=True) not in have:
+                            x.setdefault("evidence", []).append(e)
+            continue
+        trans.append(dict(t, source="mined from code"))
+    for k in ("writers", "anomalies_found"):
+        for x in m.get(k) or []:
+            if x not in (a.get(k) or []):
+                a.setdefault(k, []).append(x)
+    a["mined_from_code"] = True
+
+
+def fold_mined_machines(kb):
+    """A lifecycle mined from code and one written by an analyst for the same entity and field
+    become one entry: the analyst's wording and rules, plus the mined states, transitions,
+    writers and gaps that the analyst entry lacks. Works both when the analyst reused the mined
+    entry's key (the analyst text overwrote it) and when the analyst used a different key."""
+    sms = kb.c["state_machines"]
+    folded = 0
+    for m in kb.mined_machines:
+        mid = m["id"]
+        cur = sms.get(mid)
+        overlaid = cur is not None and any(s != "statemine" for s in cur.get("sources") or [])
+        if overlaid:
+            _fold_into(cur, m)
+            folded += 1
+            continue
+        if cur is None:
+            continue
+        for eid, a in list(sms.items()):
+            if eid == mid or (a.get("mined") and not any(s != "statemine" for s in a.get("sources") or [])):
+                continue
+            same_sys = (a.get("system") or "") == (m.get("system") or "") or m.get("system") in (a.get("systems") or [])
+            ea, em = _ent_norm(a.get("entity")), _ent_norm(m.get("entity"))
+            same_ent = bool(ea) and ea == em
+            same_fld = (a.get("field") or "status").lower() == (m.get("field") or "status").lower()
+            if not (same_sys and same_ent and same_fld):
+                continue
+            _fold_into(a, m)
+            if m.get("key") not in (a.get("aliases") or []):
+                a.setdefault("aliases", []).append(m["key"])
+            sms.pop(mid, None)
+            kb.moved[mid] = eid
+            folded += 1
+            break
+    return folded
+
+
 def run_merge(ws):
+    st = ws.state()
+    st["_merge_run"] = now_iso()
+    ws.save_state(st)
     kb = KB()
     facts = baseline(ws, kb)
     ov, narratives = overlay(ws, kb, facts)
+    fold_mined_machines(kb)
     claim_stats = reconcile_claims(kb)
     link_structural(kb)
     unresolved_refs = resolve_refs(kb)
@@ -701,7 +857,8 @@ def run_merge(ws):
     for r in ws.repos():
         prof = read_json(ws.p("census", "repos", r["name"] + ".json"), {}) or {}
         g = prof.get("git") or {}
-        repos_meta.append({"name": r["name"], "role": r.get("role"), "path": r["path"], "commit": g.get("commit"), "branch": g.get("branch"),
+        repos_meta.append({"name": r["name"], "role": r.get("role"), "path": r.get("source_path") or r["path"], "commit": g.get("commit"), "branch": g.get("branch"),
+                           "analysis_branch": r.get("analysis_branch"), "snapshot": r.get("snapshot"), "ref_warning": r.get("ref_warning"),
                            "remote": g.get("remote"), "dirty": g.get("dirty"), "last_commit_date": g.get("last_commit_date"),
                            "type": prof.get("inferred_type"), "loc": (prof.get("totals") or {}).get("loc"), "files": (prof.get("totals") or {}).get("files")})
     phases = {}

@@ -34,6 +34,9 @@ kbtool.py report                    # -> <ws>/report/<system>-knowledge-base.htm
 kbtool.py report --out <file>       # somewhere else
 ```
 
+`report` also rebuilds every topic document (`report/topics/<slug>.html`,
+see kb-topic-analysis); each links back to the main report.
+
 One self-contained file. CSS, JavaScript, diagrams and search index are all
 inline. It has no external requests, works offline, can be e-mailed or
 attached to a wiki page, and prints cleanly.
@@ -43,14 +46,18 @@ attached to a wiki page, and prints cleanly.
 | Section | Content |
 |---|---|
 | Overview | Executive summary, system purpose, KPI tiles, key findings, decisions needed (conflicts and high-priority questions), "start here" items, evidence mix per catalog (with a table view). |
+| Architecture | The whole estate in layered lanes (people and roles, front ends, edge and gateway, services, messaging, batch and pipelines, data stores, external parties), and per application a subsystem diagram: who uses it, its entry points, its modules, what it depends on. |
 | System landscape | Diagram of core, adjacent, upstream, downstream and external systems, with labelled flows (HTTP, messaging, shared data, files, cloud events), plus upstream/downstream and systems tables. |
+| Topic deep-dives | Every analysed topic or section: systems, functions, tables, blast radius and a link to its document. |
 | Context map | Bounded contexts and their relations, a dependency matrix (how each system depends on each other), and a data-ownership matrix with shared writes flagged. |
 | Capabilities | Capability cards with features, and a capability x system matrix. |
 | Business processes | Per process: trigger, actors, outcome, swimlane sequence diagram across systems, step table with decisions, rules and citations, exceptions, state changes and open questions. |
+| Functional drill-down | System -> capabilities and processes -> entry points (screens, APIs, consumers, schedules) -> the traced chain of functions: code with line numbers, columns read / written / filtered, rejections, state changes, calls and messages, followed across repositories. Filter box, expand / collapse all. |
 | Screens & journeys, Roles & access | Screens with fields, actions and roles; role x screen/API access matrix. |
 | Business rules | One testable statement per rule, with parameters, status and conflicts with documents. |
 | Data model | Entities per system and an ER diagram per system. |
-| Lifecycles & risks | State machines as diagrams, invariants, and risk findings labelled Confirmed, Likely or Fragile, each with the failing sequence, the smallest fix, a regression test and a production check. |
+| Data dictionary | Every table and column: type, allowed values, references, owning and using systems, and every function that reads, writes or filters it (with the file and line). |
+| Lifecycles & risks | State machines as diagrams (analysts' and the ones mined from code, folded together), the check the code makes on the current state for each transition, gaps the code shows (states declared but never set, changes that never check the current state), invariants, and risk findings labelled Confirmed, Likely or Fragile, each with the failing sequence, the smallest fix, a regression test and a production check. |
 | Integrations, API catalog | Technical catalogs with business descriptions. |
 | Schedules, pipelines & outputs | Plain-English schedules, a 24-hour timeline, Airflow DAG dependencies (including data-triggered runs) and task graphs, and the outputs each job produces. |
 | Cloud infrastructure | Resources from Terraform (queues, topics, functions, buckets, rules, APIs, databases, secrets and parameters by name only), the event wiring between them, and which repository's code runs on which resource. |
@@ -58,7 +65,9 @@ attached to a wiki page, and prints cleanly.
 | Engineering guide | Per system: start-here files, hotspots, module graph, tests, conventions, runbooks and decisions. |
 | Documentation check | Every document claim with its outcome: corroborated, conflicting or documented only. |
 | Jira traceability | Issues mapped to capabilities and code; "no code trace" flags. |
-| Glossary, Open questions, Repositories, Method & coverage | Reference and honesty sections: what was analysed, at which commit, what was verified, what is unknown. |
+| Glossary, Open questions, Repositories | Reference and honesty sections: what was analysed, on which branch and commit, what is unknown. |
+| Saved context & lessons | Saved context (scope, corrections, decisions, terms), active lessons and what to look at next. |
+| Method & coverage | How the knowledge base was built, what was verified. |
 
 Reading aids:
 
@@ -69,8 +78,9 @@ Reading aids:
   (repo:path:lines with a short redacted code excerpt, or document section
   with quote), related items and back-links.
 * Tables you can filter, sort, page and export to CSV.
-* Diagrams you can zoom, pan, view full screen, and explore by clicking a
-  node to highlight its neighbours.
+* Diagrams you can zoom, pan, fit, show at full size ("All"), view full
+  screen, download as SVG, and explore by hovering or clicking a node to
+  highlight its neighbours.
 * Light and dark themes, print styles, keyboard navigation, and support for
   reduced motion and forced colours.
 
@@ -105,13 +115,21 @@ Templates live in `kb-orchestrator/scripts/kblib/report/` (`build.py`,
 * Text uses text colours. Coloured marks sit beside the text.
 * No external fonts, scripts or images. The document must stay one offline
   file.
-* Code excerpts are redacted (`redact_text`) and limited to 12 lines.
+* Code excerpts are redacted (`redact_text`) and limited to 12 lines in
+  evidence panels; traced functions in the explorer and topic documents show
+  the whole function up to 36 lines, also redacted.
+* Diagrams stay readable: layered lanes left to right, one arrow per pair
+  of boxes with combined labels, labels in the gaps (never behind boxes),
+  long arrows routed between boxes, lifecycles read left to right from
+  creation. Check a dense estate with "All" and full screen.
 
 ## Before handing over
 
 * Open the file in a browser (or screenshot it headless) and check: the
-  overview renders, the landscape diagram is readable, one process
-  diagram, one details panel, search, dark mode and print preview.
+  overview renders, the architecture and landscape diagrams are readable,
+  one process diagram, one lifecycle diagram, one explorer trace, one
+  details panel, search, dark mode and print preview; and one topic
+  document if topics were analysed.
 * Report size: a few hundred KB is typical. Above about 15 MB, drop
   adjacent repositories to `depth: quick` or exclude generated code.
 * State in the hand-over which sections are thin (no documents, no Jira, no

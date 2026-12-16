@@ -10,6 +10,7 @@ import os
 import re
 from collections import Counter, defaultdict
 
+from .snapshot import repo_stamp
 from .common import (
     SOURCE_LANGS, file_language, git_stamp, now_iso, read_text, walk_repo, write_json, write_jsonl, count_lines,
 )
@@ -438,7 +439,7 @@ def census_repo(repo, cfg):
     if any(d["type"] == "dockerfile" for d in deployables):
         frameworks.append("Docker")
 
-    stamp = git_stamp(root)
+    stamp = repo_stamp(repo)
     languages = [
         {"lang": l, "files": lang_files[l], "loc": lang_loc[l]}
         for l, _ in sorted(lang_loc.items(), key=lambda kv: -kv[1]) if lang_files[l]

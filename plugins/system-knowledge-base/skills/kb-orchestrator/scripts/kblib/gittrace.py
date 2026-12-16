@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict
 
 from .common import git, is_git_repo, now_iso, read_json, write_json
+from .snapshot import git_source
 
 KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]{1,9})-(\d{1,6})\b")
 FALSE_PROJECTS = {"UTF", "ISO", "SHA", "RFC", "HTTP", "TLS", "SSL", "AES", "RSA", "CVE", "X", "MD", "IE", "ES", "EC", "GMT", "UTC", "CP", "WIN", "PR", "MR", "JDK", "JSR", "PEP", "ECMA", "OAUTH"}
@@ -22,10 +23,11 @@ def run_git_trace(ws, max_commits=20000):
     keys = defaultdict(lambda: {"repos": Counter(), "dirs": Counter(), "files": Counter(), "commits": 0, "first": None, "last": None, "subjects": []})
     activity = {}
     for r in ws.repos():
-        if not is_git_repo(r["path"]):
+        src, ref = git_source(r)
+        if not is_git_repo(src):
             activity[r["name"]] = {"git": False}
             continue
-        log = git(r["path"], "log", "--no-merges", "-n", str(max_commits), "--date=short", "--pretty=format:@@@%H\x1f%ad\x1f%s", "--name-only", timeout=600) or ""
+        log = git(src, "log", ref, "--no-merges", "-n", str(max_commits), "--date=short", "--pretty=format:@@@%H\x1f%ad\x1f%s", "--name-only", timeout=600) or ""
         commits = 0
         dir_changes = Counter()
         dates = []
@@ -59,7 +61,7 @@ def run_git_trace(ws, max_commits=20000):
                 e["last"] = max(filter(None, [e["last"], date])) if e["last"] else date
                 if len(e["subjects"]) < 5:
                     e["subjects"].append({"repo": r["name"], "commit": sha[:12], "date": date, "subject": subject[:200]})
-        authors = git(r["path"], "shortlog", "-sn", "--no-merges", "HEAD") or ""
+        authors = git(src, "shortlog", "-sn", "--no-merges", ref) or ""
         activity[r["name"]] = {
             "git": True, "commits_scanned": commits, "first_date": min(dates) if dates else None, "last_date": max(dates) if dates else None,
             "distinct_authors": len([l for l in authors.splitlines() if l.strip()]),

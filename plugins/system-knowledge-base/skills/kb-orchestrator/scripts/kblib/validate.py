@@ -175,7 +175,7 @@ def run_validate(ws):
         r = repos.get(name)
         if not r:
             continue
-        now = git_stamp(r["path"])
+        now = git_stamp(r.get("source_path") or r["path"])
         if before.get("git") and (now.get("commit") != before.get("commit") or now.get("status_hash") != before.get("status_hash")):
             changed.append({"repo": name, "before": before.get("commit"), "after": now.get("commit"),
                             "working_tree_changed": now.get("status_hash") != before.get("status_hash")})

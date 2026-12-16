@@ -15,6 +15,7 @@ from pathlib import Path
 from ..common import make_id, read_json, redact_code, slugify, web_url_for
 from . import diagrams as D
 from .diagrams import esc
+from .deep import DeepViews
 from .views import ContextViews
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -103,14 +104,18 @@ DETAIL_FIELDS = {
 SECTIONS = [
     # id, title, group, level (business/functional/technical)
     ("overview", "Overview", "Summary", "business"),
+    ("architecture", "Architecture", "Summary", "business"),
     ("landscape", "System landscape", "Summary", "business"),
     ("context", "Context map", "Summary", "business"),
+    ("topics", "Topic deep-dives", "Summary", "business"),
     ("capabilities", "Capabilities", "Functional view", "business"),
     ("processes", "Business processes", "Functional view", "business"),
+    ("explorer", "Functional drill-down", "Functional view", "functional"),
     ("screens", "Screens & journeys", "Functional view", "functional"),
     ("roles", "Roles & access", "Functional view", "functional"),
     ("rules", "Business rules", "Functional view", "business"),
     ("data", "Data model", "Functional view", "functional"),
+    ("dictionary", "Data dictionary", "Functional view", "functional"),
     ("lifecycles", "Lifecycles & risks", "Functional view", "functional"),
     ("integrations", "Integrations & data flows", "Technical view", "functional"),
     ("apis", "API catalog", "Technical view", "technical"),
@@ -123,6 +128,7 @@ SECTIONS = [
     ("glossary", "Glossary", "Reference", "business"),
     ("questions", "Open questions", "Reference", "business"),
     ("repos", "Applications & repositories", "Reference", "technical"),
+    ("memory", "Saved context & lessons", "Reference", "business"),
     ("method", "Method & coverage", "Reference", "business"),
 ]
 
@@ -179,7 +185,7 @@ def describe_cron(expr):
     return ""
 
 
-class Report(ContextViews):
+class Report(DeepViews, ContextViews):
     def __init__(self, ws, kb, validation, stitch):
         self.ws = ws
         self.kb = kb
@@ -193,6 +199,15 @@ class Report(ContextViews):
                 for e in items:
                     if isinstance(e, dict) and e.get("id"):
                         self.index[e["id"]] = (coll, e)
+        self.alias_ids = {}  # an entry folded into another (e.g. a mined lifecycle) still resolves
+        for coll, items in kb.items():
+            if isinstance(items, list):
+                for e in items:
+                    if isinstance(e, dict) and e.get("id"):
+                        for a in e.get("aliases") or []:
+                            aid = make_id(coll, a)
+                            if aid not in self.index:
+                                self.alias_ids[aid] = e["id"]
         self.repo_meta = {r["name"]: r for r in self.meta.get("repos", [])}
         self.repo_paths = {r["name"]: r.get("path") for r in self.ws.repos()} if hasattr(ws, "repos") else {}
         self.file_cache = {}
@@ -231,7 +246,9 @@ class Report(ContextViews):
             return self.sys_ids.get(k) or (self.sys_ids.get(k[4:]) if k.startswith("ext:") else None) or (
                 make_id("systems", k) if make_id("systems", k) in self.index else None)
         eid = make_id(coll, k)
-        return eid if eid in self.index else None
+        if eid in self.index:
+            return eid
+        return self.alias_ids.get(eid) or self.alias_ids.get(k)
 
     def label(self, e):
         if not e:
@@ -361,7 +378,15 @@ class Report(ContextViews):
         return '<span class="cite">%s</span>' % esc(ev.get("note") or t or "source")
 
     def cites(self, evs, limit=3):
-        evs = [e for e in (evs or []) if isinstance(e, dict)]
+        uniq, seen = [], set()
+        for e in evs or []:  # the same place cited twice (different notes) shows once
+            if not isinstance(e, dict):
+                continue
+            k = (e.get("type"), e.get("repo"), e.get("path"), json.dumps(e.get("lines")), e.get("doc"), e.get("section"), e.get("key"), e.get("url"))
+            if k not in seen:
+                seen.add(k)
+                uniq.append(e)
+        evs = uniq
         if not evs:
             return '<span class="muted">-</span>'
         out = "".join(self.cite(e) for e in evs[:limit])
@@ -718,32 +743,106 @@ class Report(ContextViews):
         return D.render_sequence(parts, msgs, "Process: %s" % self.label(p), lane_w=lane_w)
 
     def state_svg(self, sm):
-        trans = sm.get("transitions") or []
-        states = [(x.get("name") if isinstance(x, dict) else x) for x in sm.get("states") or []]
-        states = [str(x) for x in states if x]
+        """Lifecycle diagram, read left to right: creation (dot) first, then each state in the
+        column of its longest path from creation; changes back to an earlier state run right to
+        left. Double border: final state. 'any state': the code does not check the current one.
+        Dashed: not confirmed in the provided code. One arrow per pair of states."""
+        trans = [t for t in sm.get("transitions") or [] if isinstance(t, dict)]
+        meta = {}
+        states = []
+        for x in sm.get("states") or []:
+            n = x.get("name") if isinstance(x, dict) else x
+            if n and str(n) not in states:
+                states.append(str(n))
+                if isinstance(x, dict):
+                    meta[str(n)] = x
+        START = ("(start)", "(new)", None, "")
         for t in trans:
             for k in ("from", "to"):
                 v = t.get(k)
-                if v and v not in states and v not in ("(start)", "*"):
+                if v and v not in states and v not in START and v != "*":
                     states.append(v)
         if not states:
             return ""
-        nodes = [D.Node("st:" + s, label=s, cls="n-state", w=max(110, int(D.text_width(s, 12.5)) + 34), h=40) for s in states]
-        if any(t.get("from") in ("(start)", None, "") for t in trans):
-            nodes.insert(0, D.Node("st:(start)", label="start", cls="n-start", w=20, h=20))
+        has_start = any(t.get("from") in START for t in trans) or any(m.get("initial") for m in meta.values())
+        has_any = any(t.get("from") == "*" for t in trans)
+        nodes = []
+        if has_start:
+            nodes.append(D.Node("st:(start)", label="start", cls="n-start", w=20, h=20, title="record created"))
+        if has_any:
+            nodes.append(D.Node("st:*", label="any state", sub="not checked", cls="n-state n-any", w=120, h=44,
+                                title="The code changes the state without checking the current one"))
+        for s_ in states:
+            cls = "n-state" + (" n-terminal" if (meta.get(s_) or {}).get("terminal") else "")
+            nodes.append(D.Node("st:" + s_, label=s_, cls=cls, w=max(112, int(D.text_width(s_, 13)) + 34), h=42,
+                                title=s_ + (" (final)" if "n-terminal" in cls else "")))
         agg = defaultdict(list)
-        unresolved = set()
+        weak = defaultdict(list)
         for t in trans:
-            a = "st:" + (t.get("from") or "(start)")
+            a = "st:" + ("(start)" if t.get("from") in START else t["from"])
             b = "st:" + (t.get("to") or "")
-            if t.get("from") == "*":
-                continue
-            agg[(a, b)].append(t.get("trigger") or t.get("event") or "")
-            if t.get("status") in ("UNRESOLVED", "INFERRED") or not t.get("evidence"):
-                unresolved.add((a, b))
-        edges = [{"src": a, "dst": b, "label": "; ".join(x for x in labs if x)[:140], "dashed": (a, b) in unresolved, "label_w": 140}
-                 for (a, b), labs in agg.items()]
-        return D.render_graph(nodes, edges, "Lifecycle: %s" % self.label(sm), kind="sm", rank_gap=150, node_gap=30)
+            trig = (t.get("trigger") or t.get("event") or "").strip()
+            if trig.lower().startswith("not found"):
+                trig = "? not in code"
+            elif trig and " " not in trig.split(",")[0].strip():  # function names: short form
+                trig = ", ".join(sorted({x.strip().split(".")[-1] for x in trig.split(",") if x.strip()}))
+            agg[(a, b)].append(trig)
+            weak[(a, b)].append(t.get("status") in ("UNRESOLVED", "INFERRED") or not t.get("evidence"))
+        for s_, m in meta.items():
+            if m.get("initial") and not any(b == "st:" + s_ and a == "st:(start)" for a, b in agg):
+                agg[("st:(start)", "st:" + s_)].append("default")
+                weak[("st:(start)", "st:" + s_)].append(False)
+        ids = [n.id for n in nodes]
+        succ = defaultdict(list)
+        for a, b in agg:
+            if a != b and a in ids and b in ids:
+                succ[a].append(b)
+        # columns: longest path from creation over the graph without its back edges
+        roots = [i for i in ids if i in ("st:(start)", "st:*")] + [i for i in ids if i not in ("st:(start)", "st:*") and
+                                                                    not any(i in v for k, v in succ.items() if k != i)]
+        back, colour = set(), {}
+
+        def dfs(u):
+            colour[u] = 1
+            for v in succ[u]:
+                if colour.get(v) == 1:
+                    back.add((u, v))
+                elif not colour.get(v):
+                    dfs(v)
+            colour[u] = 2
+        for r in roots + ids:
+            if not colour.get(r):
+                dfs(r)
+        rank = {i: 0 for i in ids}
+        base = 1 if has_start else 0
+        for i in ids:
+            if i not in ("st:(start)", "st:*") and i in roots:
+                rank[i] = base
+        for _ in range(len(ids)):
+            changed = False
+            for a in ids:
+                for b in succ[a]:
+                    if (a, b) not in back and rank[b] < rank[a] + 1:
+                        rank[b] = rank[a] + 1
+                        changed = True
+            if not changed:
+                break
+        linked = {x for k in agg for x in k}
+        last = max(rank.values() or [0])
+        for i in ids:  # declared states nothing moves into or out of: last column, so they read as unreached
+            if i not in linked and i not in ("st:(start)", "st:*"):
+                rank[i] = max(last, base)
+        edges = []
+        for (a, b), labs in agg.items():
+            lab = ", ".join(sorted(set(x for x in labs if x)))
+            edges.append({"src": a, "dst": b, "label": lab[:120], "label_lines": 3, "dashed": all(weak[(a, b)]),
+                          "title": "%s -> %s: %s" % (a[3:], b[3:], ", ".join(x for x in labs if x))})
+        longest = max([D.text_width(e["label"], 11.5) for e in edges] or [0])
+        gap = int(max(120, min(230, longest / 2.6 + 30)))
+        used = sorted(set(rank.values()))
+        remap = {r: k for k, r in enumerate(used)}
+        return D.render_lanes(nodes, edges, [""] * len(used), {i: remap[rank[i]] for i in ids}, "Lifecycle: %s" % self.label(sm),
+                              kind="sm", col_gap=gap, node_gap=26, head=12, label_max=120)
 
     def er_svg(self, ents):
         if not ents:
@@ -772,8 +871,10 @@ class Report(ContextViews):
         if not svg:
             return ""
         return ('<figure class="diagram"%s><div class="dg-tools"><button data-z="in" title="Zoom in" aria-label="Zoom in">+</button>'
-                '<button data-z="out" title="Zoom out" aria-label="Zoom out">&minus;</button><button data-z="fit" title="Fit" aria-label="Fit to width">Fit</button>'
-                '<button data-z="full" title="Full screen" aria-label="Full screen">&#x26F6;</button></div><div class="dg-view">%s</div>'
+                '<button data-z="out" title="Zoom out" aria-label="Zoom out">&minus;</button><button data-z="fit" title="Readable size" aria-label="Readable size">Fit</button>'
+                '<button data-z="all" title="Whole diagram" aria-label="Show the whole diagram">All</button>'
+                '<button data-z="full" title="Full screen" aria-label="Full screen">&#x26F6;</button>'
+                '<button data-z="svg" title="Download as SVG" aria-label="Download as SVG">SVG</button></div><div class="dg-view">%s</div>'
                 '<figcaption>%s%s</figcaption></figure>' % ((' id="%s"' % esc(fid)) if fid else "", svg, esc(caption), legend or ""))
 
     # ------------------------------------------------------------------ sections
@@ -1294,17 +1395,19 @@ class Report(ContextViews):
         return out
 
     def render(self):
-        sections = [self.s_overview(), self.s_landscape(), self.s_context(), self.s_capabilities(), self.s_processes(), self.s_screens(), self.s_roles(),
-                    self.s_rules(), self.s_data(), self.s_lifecycles(), self.s_integrations(), self.s_apis(), self.s_jobs(), self.s_cloud(), self.s_config(),
+        sections = [self.s_overview(), self.s_architecture(), self.s_landscape(), self.s_context(), self.s_topics(), self.s_capabilities(), self.s_processes(),
+                    self.s_explorer(), self.s_screens(), self.s_roles(), self.s_rules(), self.s_data(), self.s_dictionary(), self.s_lifecycles(),
+                    self.s_integrations(), self.s_apis(), self.s_jobs(), self.s_cloud(), self.s_config(),
                     self.s_engineering(), self.s_docs(), self.s_jira(), self.s_glossary(), self.s_questions(),
-                    self.s_repos(), self.s_method()]
+                    self.s_repos(), self.s_memory(), self.s_method()]
         counts = {"landscape": len(self.items("systems")), "capabilities": len(self.items("capabilities")), "processes": len(self.items("processes")),
                   "screens": len(self.items("screens")), "roles": len(self.items("roles")), "rules": len(self.items("rules")), "data": len(self.items("entities")),
                   "integrations": len(self.items("integrations")), "apis": len(self.items("apis")), "jobs": len(self.items("jobs")) + len(self.items("reports")),
                   "config": len(self.items("configs")), "docs": len(self.items("doc_claims")), "jira": len(self.items("jira")), "glossary": len(self.items("glossary")),
                   "questions": len(self.items("questions")), "repos": len(self.meta.get("repos", [])), "context": len(self.items("contexts")),
                   "lifecycles": len(self.items("state_machines")) + len(self.items("findings")), "cloud": len(self.items("resources")),
-                  "engineering": len(((self.kb.get("context") or {}).get("engineering") or {}).get("hotspots") or [])}
+                  "engineering": len(((self.kb.get("context") or {}).get("engineering") or {}).get("hotspots") or []),
+                  "dictionary": len(self.deep()["dm"].get("tables") or []), "topics": len(self.deep()["topics"])}
         nav, group = [], None
         for sid, title, grp, level in SECTIONS:
             if grp != group:

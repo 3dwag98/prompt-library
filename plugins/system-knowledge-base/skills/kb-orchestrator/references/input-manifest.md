@@ -16,7 +16,7 @@ read-only for the whole build.
 | `system_name` | yes | Name used on the cover of the report. |
 | `subtitle`, `organisation`, `audience` | no | Cover text. Audience defaults to product owners and SMEs. |
 | `depth` | no | `quick`, `standard` (default) or `deep`: lines of code per code-mining packet (40k / 15k / 6k). |
-| `repos` | one of `repos` / `repo_roots` | Explicit repositories: `path`, optional `name`, `role`, `display_name`, `aliases` (other names the estate uses for it), `notes`. |
+| `repos` | one of `repos` / `repo_roots` | Explicit repositories: `path`, optional `name`, `role`, `display_name`, `aliases` (other names the estate uses for it), `notes`, `branch`, `snapshot`. |
 | `repo_roots` | one of `repos` / `repo_roots` | Folders that contain many repositories (nested git checkouts are discovered). `role` is the default role; `roles` maps repo name to a role; `include` / `exclude` take names or globs. |
 | `documents` | no | Files or folders of SOPs, BRDs, policies, manuals, specs. `type` (sop, brd, policy, manual, spec, runbook, ...), `authority` (approved, published, current, draft, archived), `owner`, `version`, `date`, `url`. |
 | `wiki` | no | Confluence / wiki exports (HTML, Markdown, Word, PDF). Same fields as `documents`. |
@@ -29,6 +29,11 @@ read-only for the whole build.
 | `packet_target_loc` | no | Overrides the depth setting for code packets. |
 | `git_max_commits` | no | Commit history depth for the Jira-to-code trace. |
 | `redact_emails` | no | Redact e-mail addresses in ingested documents and Jira (default true). |
+| `analysis_branch` | no | The branch every repository is analysed at (default `master`). Whatever a working copy has checked out, the knowledge base describes this branch. Per repository: `branch` on a `repos` entry; on a `repo_roots` entry, `branch` for all of them or `branches` mapping repo name to branch. |
+| `branch_fallbacks` | no | Tried in order when a repository has no analysis branch (default `["main", "HEAD"]`); a fallback is flagged in the report. |
+| `snapshot_mode` | no | `auto` (default: analyse in place when the working copy is clean and on the analysis commit, otherwise export the branch with `git archive` into `<workspace>/snapshots/`), `archive` (always export) or `in_place` (never export; flagged when the working copy is not the analysis branch). Per repository: `snapshot`. |
+| `memory_dir` | no | Where saved context and lessons live (default `<workspace>/memory`). Point several workspaces at one folder, outside every repository, to share what was learned. |
+| `context_notes` | no | Context the requester gave up front (scope, rules of thumb, known facts). Saved to memory at `init` and handed to every packet that it concerns. |
 
 ## Roles
 

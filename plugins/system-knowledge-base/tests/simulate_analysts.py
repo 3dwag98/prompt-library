@@ -412,5 +412,69 @@ def main(ws, fx):
     print("wrote %d simulated analyst outputs" % len(out))
 
 
+def topic(ws, fx, slug):
+    """A topic analyst's output for the order-service slice of the 'order cancellation' topic."""
+    repos = os.path.join(fx, "repos")
+
+    def ev(repo, path, anchor, span=0):
+        with open(os.path.join(repos, repo, path), encoding="utf-8") as fh:
+            lines = fh.read().split("\n")
+        for i, ln in enumerate(lines, 1):
+            if anchor in ln:
+                return {"type": "code", "repo": repo, "path": path, "lines": [i, i + span], "anchor": anchor}
+        raise SystemExit("anchor not found: %s %s %s" % (repo, path, anchor))
+    OS = "src/main/java/com/larkspur/orders/service/OrderService.java"
+    OC = "src/main/java/com/larkspur/orders/api/OrderController.java"
+    OR = "src/main/java/com/larkspur/orders/repo/OrderRepository.java"
+    with open(os.path.join(ws, "state.json"), encoding="utf-8") as fh:
+        st = json.load(fh)
+    pids = sorted(k for k in (st.get("phases", {}).get("topic", {}) or {}).get("packets", {}) if k.startswith("topic-%s-order-service" % slug))
+    if not pids:
+        raise SystemExit("no topic packet for order-service")
+    data = {
+        "phase": "topic", "packet": pids[0], "topic": slug,
+        "summary": "Two triggers cancel an order in order-service: a supervisor's PUT and the hourly auto-cancel of unpaid orders.",
+        "walkthrough": [
+            {"name": "Supervisor cancels an order", "trigger": "PUT /api/orders/{orderId}/cancel", "system": "order-service", "status": "CONFIRMED",
+             "steps": [
+                 {"action": "Receives the cancel request and passes the order id on", "layer": "api", "system": "order-service",
+                  "function": "OrderController.cancel", "status": "CONFIRMED", "evidence": [ev("order-service", OC, "public OrderDto cancel")]},
+                 {"action": "Rejects the cancel when the order is already shipped", "layer": "rule", "system": "order-service",
+                  "function": "OrderService.cancel", "data": [{"table": "orders", "columns": ["status"], "op": "read"}],
+                  "status": "CONFIRMED", "evidence": [ev("order-service", OS, "OrderStatus.SHIPPED", 2)]},
+                 {"action": "Sets the order status to CANCELLED", "layer": "data", "system": "order-service", "function": "OrderService.cancel",
+                  "data": [{"table": "orders", "columns": ["status"], "op": "write"}], "status": "CONFIRMED",
+                  "evidence": [ev("order-service", OS, "order.setStatus(OrderStatus.CANCELLED)")]},
+                 {"action": "Tells inventory to release the reserved stock", "layer": "message", "system": "order-service",
+                  "status": "UNRESOLVED", "note": "No event or call after the status change was found.",
+                  "question": "Does anything release reserved stock when an order is cancelled?"}]},
+            {"name": "Hourly auto-cancel of unpaid orders", "trigger": "Scheduled job (every hour)", "system": "order-service", "status": "CONFIRMED",
+             "steps": [
+                 {"action": "Selects orders still NEW after the configured number of hours", "layer": "data", "system": "order-service",
+                  "function": "OrderRepository.findUnpaidOlderThanHours",
+                  "data": [{"table": "orders", "columns": ["status", "created_at"], "op": "filter"}], "status": "CONFIRMED",
+                  "evidence": [ev("order-service", OR, "@Query", 1)]},
+                 {"action": "Sets each of them to CANCELLED", "layer": "data", "system": "order-service", "function": "OrderService.cancelUnpaidOrders",
+                  "data": [{"table": "orders", "columns": ["status"], "op": "write"}], "status": "CONFIRMED",
+                  "evidence": [ev("order-service", OS, "stale.forEach")]}]}],
+        "impact": [
+            {"change": "Add a new order status", "affected": "reporting-batch daily sales job",
+             "why": "It reads orders by status; a new value is not counted.", "evidence": [ev("reporting-batch", "jobs/daily_sales.py", "orders")]},
+            {"change": "Change the unpaid-order window", "affected": "Auto-cancel of unpaid orders",
+             "why": "The window comes from configuration and is used by the query that selects orders to cancel.",
+             "evidence": [ev("order-service", OS, "findUnpaidOlderThanHours")]}],
+        "entities": {"questions": [{"key": "order cancel stock release", "question": "Does anything release reserved stock when an order is cancelled?",
+                                    "priority": "high", "status": "UNRESOLVED"}]},
+        "coverage": {"read": [OS, OC, OR], "notes": "simulated"}}
+    p = os.path.join(ws, "raw", "topic", pids[0] + ".json")
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1)
+    print(p)
+
+
 if __name__ == "__main__":
-    main(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))
+    if len(sys.argv) > 4 and sys.argv[3] == "--topic":
+        topic(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[4])
+    else:
+        main(os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]))

@@ -41,6 +41,7 @@ BRIEFS = {
     "context-guide": SKILLS_ROOT / "kb-context-map" / "references" / "system-guide-brief.md",
     "verify": SKILLS_ROOT / "kb-verification" / "references" / "verifier-brief.md",
     "narrative": SKILLS_ROOT / "kb-html-report" / "references" / "narrative-writer-brief.md",
+    "topic": SKILLS_ROOT / "kb-topic-analysis" / "references" / "topic-analyst-brief.md",
 }
 SCHEMA_DOC = SKILLS_ROOT / "kb-orchestrator" / "references" / "kb-schema.md"
 EVIDENCE_DOC = SKILLS_ROOT / "kb-orchestrator" / "references" / "evidence-model.md"
@@ -84,6 +85,13 @@ def _packet_md(ws, phase, pid, title, sections, out_path, brief_key=None):
         lines.append("")
         lines.append(body.rstrip())
         lines.append("")
+    try:
+        from .memory import Memory
+        mem = Memory(ws).brief_section(phase, title + " " + " ".join(b[:400] for _, b in sections))
+    except Exception:  # memory must never block planning
+        mem = None
+    if mem:
+        lines += ["## Saved context and lessons learned", "", mem, ""]
     return "\n".join(lines)
 
 

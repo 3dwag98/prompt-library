@@ -14,6 +14,9 @@ analysed repositories; all output goes to the workspace directory.
     kbtool.py --workspace WS search "refund approval"
     kbtool.py --workspace WS kb --id PRC-order-to-cash | --collection apis --system orders
     kbtool.py check-output path/to/output.json [--phase code]
+    kbtool.py --workspace WS snapshot [--refresh]          # re-resolve master of every repo
+    kbtool.py --workspace WS topic --name "refund approval" [--query ...] [--include repo:glob]
+    kbtool.py --workspace WS remember --kind instruction "..."  |  recall  |  lesson ...  |  learn  |  suggest
 """
 
 import argparse
@@ -38,7 +41,7 @@ def _discover(cfg):
     repos = []
     seen = set()
 
-    def add(path, name=None, role=None, notes=None, aliases=None, display=None):
+    def add(path, name=None, role=None, notes=None, aliases=None, display=None, branch=None, snapshot=None):
         path = os.path.abspath(os.path.expanduser(path))
         if not os.path.isdir(path):
             eprint("warning: repository path not found: %s" % path)
@@ -49,12 +52,17 @@ def _discover(cfg):
             n = "%s-%d" % (base, i)
             i += 1
         seen.add(n.lower())
-        repos.append({"name": n, "path": path, "role": role or "unknown", "notes": notes or "", "aliases": aliases or [], "display_name": display})
+        rec = {"name": n, "path": path, "role": role or "unknown", "notes": notes or "", "aliases": aliases or [], "display_name": display}
+        if branch:
+            rec["branch"] = branch  # this repository's analysis branch, instead of the global one
+        if snapshot:
+            rec["snapshot"] = snapshot
+        repos.append(rec)
 
     for r in cfg.get("repos", []) or []:
         if isinstance(r, str):
             r = {"path": r}
-        add(r["path"], r.get("name"), r.get("role"), r.get("notes"), r.get("aliases"), r.get("display_name"))
+        add(r["path"], r.get("name"), r.get("role"), r.get("notes"), r.get("aliases"), r.get("display_name"), r.get("branch"), r.get("snapshot"))
     known = {r["path"] for r in repos}
     for root in cfg.get("repo_roots", []) or []:
         if isinstance(root, str):
@@ -62,6 +70,7 @@ def _discover(cfg):
         rp = os.path.abspath(os.path.expanduser(root["path"]))
         role = root.get("role", "unknown")
         roles = root.get("roles", {})
+        branches = root.get("branches", {})
         exclude = set(root.get("exclude", []))
         include = set(root.get("include", []))
         if not os.path.isdir(rp):
@@ -84,7 +93,7 @@ def _discover(cfg):
             found = [(rp, os.path.basename(rp))]
         for p, n in found:
             if p not in known:
-                add(p, n, roles.get(n, role))
+                add(p, n, roles.get(n, role), branch=branches.get(n) or root.get("branch"), snapshot=root.get("snapshot"))
                 known.add(p)
     return repos
 
@@ -100,22 +109,63 @@ def cmd_init(ws, args):
     repos = _discover(cfg)
     if not repos:
         raise SystemExit("no repositories found - set 'repos' and/or 'repo_roots' in the config")
+    mem_dir = os.path.realpath(os.path.expanduser(cfg["memory_dir"])) if cfg.get("memory_dir") else None
     for r in repos:
         rp = os.path.realpath(r["path"])
         if str(os.path.realpath(ws.root)).startswith(rp + os.sep) or os.path.realpath(ws.root) == rp:
             raise SystemExit("workspace %s is inside repository %s - choose a workspace outside every analysed repository" % (ws.root, r["path"]))
+        if mem_dir and (mem_dir == rp or mem_dir.startswith(rp + os.sep)):
+            raise SystemExit("memory_dir %s is inside repository %s - choose a folder outside every analysed repository" % (mem_dir, r["path"]))
+    from kblib.snapshot import snapshot_all
     st = ws.state()
+    st["readonly_snapshot"] = {r["name"]: git_stamp(r["path"]) for r in repos}
+    repos = snapshot_all(ws, repos, cfg, refresh=getattr(args, "refresh", False))
     st.update({"tool_version": __version__, "created_at": st.get("created_at") or now_iso(), "updated_at": now_iso(),
                "tools_dir": os.path.dirname(os.path.abspath(__file__)), "repos": repos})
-    st["readonly_snapshot"] = {r["name"]: git_stamp(r["path"]) for r in repos}
     st.setdefault("phases", {})
     ws.save_state(st)
     ws.mark_phase("init", "done", repos=len(repos))
-    print("init: workspace %s - %d repositories" % (ws.root, len(repos)))
-    for r in repos:
-        snap = st["readonly_snapshot"][r["name"]]
-        print("  - %-32s role=%-14s %s %s" % (r["name"], r["role"], (snap.get("commit") or "no-git")[:12], r["path"]))
+    print("init: workspace %s - %d repositories (analysis branch %s)" % (ws.root, len(repos), cfg.get("analysis_branch", "master")))
+    _print_repos(repos)
+    from kblib.memory import Memory
+    Memory(ws).record_config(cfg, repos)
     write_progress(ws)
+
+
+def _refuse_inside_repos(ws, path):
+    """Outputs never go into an analysed repository: neither the analysed copy nor, when the
+    analysis branch was exported, the developer's working copy it came from."""
+    ap = os.path.realpath(os.path.abspath(os.path.expanduser(path)))
+    for r in ws.repos():
+        for root in (r.get("path"), r.get("source_path")):
+            if root:
+                rp = os.path.realpath(root)
+                if ap == rp or ap.startswith(rp + os.sep):
+                    raise SystemExit("Refusing to write inside analysed repository %s (%s). Choose a path outside it." % (r["name"], ap))
+    return ap
+
+
+def _print_repos(repos):
+    for r in repos:
+        print("  - %-30s role=%-13s %-14s %-9s %s%s" % (r["name"], r["role"], ((r.get("ref") or "no-git") + "@" + (r.get("commit") or "")[:8]).strip("@"),
+                                                      r.get("snapshot", ""), r.get("source_path") or r["path"],
+                                                      ("  [!] " + r["ref_warning"]) if r.get("ref_warning") else ""))
+
+
+def cmd_snapshot(ws, args):
+    """Re-resolve the analysis branch of every repository and refresh the exports that moved."""
+    from kblib.snapshot import snapshot_all
+    st = ws.state()
+    before = {r["name"]: r.get("commit") for r in st.get("repos", [])}
+    repos = snapshot_all(ws, st.get("repos", []), ws.config(), refresh=args.refresh)
+    st["repos"] = repos
+    st["readonly_snapshot"] = {r["name"]: git_stamp(r.get("source_path") or r["path"]) for r in repos}
+    ws.save_state(st)
+    moved = [r["name"] for r in repos if before.get(r["name"]) != r.get("commit")]
+    print("snapshot: %d repositories, %d moved since the last snapshot%s" % (len(repos), len(moved), (": " + ", ".join(moved)) if moved else ""))
+    _print_repos(repos)
+    if moved:
+        print("re-run census, scan, index, stitch and insights (or the topic command) so the knowledge base matches the new commits")
 
 
 # --------------------------------------------------------------------------
@@ -243,6 +293,11 @@ def cmd_check(ws, args):
     print("check %s: %s" % (args.phase, ", ".join("%s=%d" % kv for kv in summary.items())))
     for pid, what, errs in report[:50]:
         print("  - %s: %s %s" % (pid, what, ("; ".join(errs))[:400]))
+    if report:
+        from kblib.memory import Memory
+        n = Memory(ws).learn_from_check(args.phase, report)
+        if n:
+            print("check: %d problem(s) recorded as lessons; they are added to every new packet" % n)
     write_progress(ws)
 
 
@@ -265,14 +320,27 @@ def cmd_merge(ws, args):
 
 def cmd_validate(ws, args):
     from kblib.validate import run_validate
+    from kblib.memory import Memory
     run_validate(ws)
+    m = Memory(ws)
+    n = m.learn()
+    sug = m.suggest()
+    m.recall()
+    print("learn: %d lesson observation(s); %d suggestion(s); briefing at %s" % (n, len(sug), m.p("RECALL.md")))
     write_progress(ws)
 
 
 def cmd_report(ws, args):
     from kblib.report.build import build_report
+    from kblib.memory import Memory
+    Memory(ws).suggest()
+    if args.out:
+        _refuse_inside_repos(ws, args.out)
     path = build_report(ws, out=args.out)
     print("report: %s" % path)
+    from kblib.report.topicdoc import build_all_topics
+    for t in build_all_topics(ws):
+        print("topic document: %s" % t)
     write_progress(ws)
 
 
@@ -383,6 +451,146 @@ def cmd_id(args):
 
 
 # --------------------------------------------------------------------------
+# memory: saved context, lessons, suggestions
+# --------------------------------------------------------------------------
+
+def cmd_remember(ws, args):
+    from kblib.memory import Memory
+    about = [a.strip() for a in (args.about or "").split(",") if a.strip()]
+    Memory(ws).remember(args.kind, " ".join(args.text), about=about, source=args.source, tags=[t for t in (args.tags or "").split(",") if t],
+                        supersedes=args.supersedes)
+
+
+def cmd_correct(ws, args):
+    from kblib.memory import Memory
+    about = [a.strip() for a in (args.about or "").split(",") if a.strip()]
+    Memory(ws).remember("correction", " ".join(args.text), about=about, source=args.source)
+    print("the correction becomes an open question on %s at the next merge and a lesson for every new packet" % (", ".join(about) or "the workspace"))
+
+
+def cmd_context(ws, args):
+    from kblib.memory import Memory
+    rows = Memory(ws).context(include_superseded=args.all)
+    if args.kind:
+        rows = [r for r in rows if r["kind"] == args.kind]
+    for r in rows[-args.limit:]:
+        print("%s %-11s %s%s" % (r["id"], r["kind"], r["text"][:160], ("  [about %s]" % ", ".join(r["about"])) if r.get("about") else ""))
+
+
+def cmd_lesson(ws, args):
+    from kblib.memory import Memory
+    m = Memory(ws)
+    if args.retire:
+        m.retire_lesson(args.retire)
+        print("retired %s" % args.retire)
+        return
+    if not args.lesson:
+        raise SystemExit("give --lesson \"what to do instead\" (and --category, --trigger)")
+    r = m.add_lesson(args.category, args.trigger or args.lesson, args.lesson, phase=args.phase, source=args.source)
+    print("lesson %s (%s, seen %dx)" % (r["id"], r["category"], r["count"]))
+
+
+def cmd_lessons(ws, args):
+    from kblib.memory import Memory
+    rows = Memory(ws).lessons(include_retired=args.all)
+    if args.phase:
+        rows = [r for r in rows if args.phase in (r.get("phases") or [])]
+    for r in sorted(rows, key=lambda r: -r.get("count", 1)):
+        print("%s %-12s x%-3d %s%s" % (r["id"], r["category"], r.get("count", 1), r["lesson"][:150], "" if r.get("status", "active") == "active" else "  (retired)"))
+    if not rows:
+        print("no lessons yet")
+
+
+def cmd_learn(ws, args):
+    from kblib.memory import Memory
+    m = Memory(ws)
+    n = m.learn()
+    print("learn: %d observation(s); %d active lessons" % (n, len(m.lessons())))
+
+
+def cmd_suggest(ws, args):
+    from kblib.memory import Memory
+    for s in Memory(ws).suggest():
+        print("[%s] %-12s %s%s" % (s["priority"], s["kind"], s["text"], ("\n      -> " + s["action"]) if s.get("action") else ""))
+
+
+def cmd_recall(ws, args):
+    from kblib.memory import Memory
+    print(Memory(ws).recall(phase=args.phase, hint=args.topic or ""))
+
+
+def cmd_memory(ws, args):
+    from kblib.memory import Memory
+    m = Memory(ws)
+    if args.action == "export":
+        if not args.file:
+            raise SystemExit("give a file")
+        _refuse_inside_repos(ws, args.file)
+        d = m.export(args.file)
+        print("exported %d lessons and %d context items to %s" % (len(d["lessons"]), len(d["context"]), args.file))
+    elif args.action == "import":
+        print("imported %d items" % m.import_(args.file))
+    else:
+        print("memory folder: %s" % m.dir)
+        print("context items: %d, lessons: %d" % (len(m.context()), len(m.lessons())))
+
+
+def cmd_topic(ws, args):
+    """Deep-dive one topic (ad hoc subject) or one section (path scope) across every repository."""
+    from kblib.topic import run_topic
+    if not ws.p("scan", "facts").exists():
+        raise SystemExit("no scanner facts yet - run census, scan, index, stitch and insights first (see kb-orchestrator)")
+    if args.refresh:
+        from kblib.snapshot import snapshot_all
+        st = ws.state()
+        before = {r["name"]: r.get("commit") for r in st.get("repos", [])}
+        st["repos"] = snapshot_all(ws, st.get("repos", []), ws.config(), refresh=True)
+        ws.save_state(st)
+        moved = [r["name"] for r in st["repos"] if before.get(r["name"]) != r.get("commit")]
+        if moved:
+            print("analysis branch moved in %s: refreshing scan, index, stitch and insights" % ", ".join(moved))
+            for c in ("scan", "index", "stitch", "insights"):
+                main(["--workspace", str(ws.root), c])
+    if not ws.p("insights", "data_model.json").exists():
+        eprint("note: no insights/data_model.json - run 'insights' for the data dictionary and state machines in the topic")
+    fp, packets = run_topic(ws, args.name, query=args.query, includes=args.include, excludes=args.exclude, seeds=args.seed,
+                            depth=args.depth, plan=not args.no_plan)
+    imp = fp["impact"]
+    print("topic '%s' (%s): %d systems, %d files, %d functions, %d tables, %d state machines, %d jobs" % (
+        fp["name"], fp["mode"], len(fp["systems"]), len(fp["code"]), sum(len(f["functions"]) for f in fp["code"]), len(fp["tables"]),
+        len(fp["state_machines"]), len(fp["jobs"])))
+    print("impact: %s blast radius %s" % (imp["summary"], imp["blast_radius"].upper()))
+    for s in fp["systems"][:12]:
+        print("  - %-28s %-14s %4d files %5d functions" % (s["name"], s.get("role") or "-", s["files"], s["functions"]))
+    if imp["other_systems"]:
+        print("  connected: %s" % ", ".join(imp["other_systems"]))
+    for g in fp["gaps"][:8]:
+        print("  gap: %s %s (%s)" % (g["id"], g["name"][:90], g["status"]))
+    print("footprint: %s" % ws.p("topics", fp["slug"], "footprint.md"))
+    if packets:
+        print("packets: %d topic analyst packet(s) - dispatch with 'next --phase topic', then 'check --phase topic', 'merge', 'topic --name ... --no-plan' "
+              "or 'report' to refresh the document" % len(packets))
+    from kblib.report.topicdoc import build_topic_report
+    print("document: %s" % build_topic_report(ws, fp["slug"]))
+    write_progress(ws)
+
+
+def cmd_topics(ws, args):
+    from kblib.common import read_json as _rj
+    idx = _rj(ws.p("topics", "index.json"), {"topics": []}) or {"topics": []}
+    cur = {r["name"]: r.get("commit") for r in ws.repos()}
+    if not idx["topics"]:
+        print("no topics analysed yet - run: topic --name \"<subject>\" [--include repo:glob]")
+    for t in idx["topics"]:
+        stale = [s for s, c in (t.get("commits") or {}).items() if c and cur.get(s) and cur[s] != c]
+        print("%-36s %-8s %-7s %s  %s%s" % (t["name"][:36], t.get("mode", "topic"), t.get("blast_radius", "-"), t.get("generated_at", "")[:16],
+                                            ", ".join(t.get("systems", [])[:5]), ("  STALE: " + ", ".join(stale)) if stale else ""))
+        p = ws.p("report", "topics", t["slug"] + ".html")
+        if p.exists():
+            print("    %s" % p)
+
+
+# --------------------------------------------------------------------------
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="kbtool", description="System knowledge base toolkit (v%s)" % __version__)
@@ -390,6 +598,9 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("init")
     p.add_argument("--config")
+    p.add_argument("--refresh", action="store_true", help="re-export every snapshot even if the commit did not move")
+    p = sub.add_parser("snapshot", help="re-resolve the analysis branch (master) of every repository and refresh moved exports")
+    p.add_argument("--refresh", action="store_true")
     for name in ("census", "scan"):
         p = sub.add_parser(name)
         p.add_argument("--repos", help="comma separated subset")
@@ -432,6 +643,50 @@ def main(argv=None):
     p = sub.add_parser("id")
     p.add_argument("collection", choices=list(COLLECTIONS))
     p.add_argument("key")
+    from kblib.memory import CONTEXT_KINDS
+    p = sub.add_parser("remember", help="save context given by a person (scope, instruction, fact, correction, decision, glossary, preference, topic, feedback)")
+    p.add_argument("text", nargs="+")
+    p.add_argument("--kind", choices=CONTEXT_KINDS, default="instruction")
+    p.add_argument("--about", help="comma-separated KB ids, systems or topics")
+    p.add_argument("--tags")
+    p.add_argument("--source", default="user")
+    p.add_argument("--supersedes", help="id of an earlier item this one replaces")
+    p = sub.add_parser("correct", help="record a correction from a person (verified against code before it changes the knowledge base)")
+    p.add_argument("text", nargs="+")
+    p.add_argument("--about", required=True)
+    p.add_argument("--source", default="user")
+    p = sub.add_parser("context", help="list saved context")
+    p.add_argument("--kind")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--limit", type=int, default=200)
+    p = sub.add_parser("lesson", help="record a lesson (what went wrong and what to do instead) or retire one")
+    p.add_argument("--category", default="analysis")
+    p.add_argument("--trigger")
+    p.add_argument("--lesson")
+    p.add_argument("--phase")
+    p.add_argument("--source", default="agent")
+    p.add_argument("--retire")
+    p = sub.add_parser("lessons")
+    p.add_argument("--phase")
+    p.add_argument("--all", action="store_true")
+    sub.add_parser("learn", help="harvest lessons from validation, packet checks, verifier verdicts and snapshots")
+    sub.add_parser("suggest", help="what to analyse or fix next")
+    p = sub.add_parser("recall", help="print and write the briefing a new session reads first")
+    p.add_argument("--phase")
+    p.add_argument("--topic")
+    p = sub.add_parser("memory", help="show, export or import saved lessons and context")
+    p.add_argument("action", choices=["show", "export", "import"], nargs="?", default="show")
+    p.add_argument("file", nargs="?")
+    p = sub.add_parser("topic", help="deep-dive a topic or a section of the estate: footprint, impact, packets, document")
+    p.add_argument("--name", required=True)
+    p.add_argument("--query", help="extra search words (default: the name)")
+    p.add_argument("--include", action="append", default=[], help="scope as repo:glob (repeatable), e.g. billing-core:src/billing/**")
+    p.add_argument("--exclude", action="append", default=[])
+    p.add_argument("--seed", action="append", default=[], help="known starting points: KB ids, symbols, table names, routes")
+    p.add_argument("--depth", type=int, default=2, help="call-graph hops to follow from the seeds")
+    p.add_argument("--refresh", action="store_true", help="refresh snapshots first if the analysis branch moved")
+    p.add_argument("--no-plan", action="store_true", help="footprint and impact only; do not write analyst packets")
+    p = sub.add_parser("topics", help="list analysed topics")
     args = ap.parse_args(argv)
     if not args.cmd:
         ap.print_help()
@@ -445,10 +700,15 @@ def main(argv=None):
         "init": cmd_init, "census": cmd_census, "scan": cmd_scan, "stitch": cmd_stitch, "ingest-docs": cmd_ingest_docs,
         "ingest-jira": cmd_ingest_jira, "git-trace": cmd_git_trace, "insights": cmd_insights, "index": cmd_index, "plan": cmd_plan, "next": cmd_next, "check": cmd_check,
         "merge": cmd_merge, "validate": cmd_validate, "report": cmd_report, "status": cmd_status, "facts": cmd_facts,
-        "search": cmd_search, "kb": cmd_kb,
+        "search": cmd_search, "kb": cmd_kb, "snapshot": cmd_snapshot,
+        "remember": cmd_remember, "correct": cmd_correct, "context": cmd_context, "lesson": cmd_lesson, "lessons": cmd_lessons,
+        "learn": cmd_learn, "suggest": cmd_suggest, "recall": cmd_recall, "memory": cmd_memory, "topic": cmd_topic, "topics": cmd_topics,
     }[args.cmd]
     if args.cmd != "init" and not ws.config_path.exists():
         raise SystemExit("workspace %s has no kb.config.json - run init first" % ws.root)
+    if args.cmd not in ("status", "context", "lessons", "recall", "memory", "topics", "facts", "search", "kb"):
+        from kblib.memory import Memory
+        Memory(ws).journal(args.cmd, list(argv if argv is not None else sys.argv[1:]))
     handler(ws, args)
     return 0
 

@@ -126,10 +126,17 @@ def _break_cycles(ids, edges):
     return rev
 
 
-def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_isolated_per_col=6):
+def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_isolated_per_col=6, exact_rank=None):
     """nodes: list[Node]; edges: list of dicts {src, dst, ...}. Lays out left
-    to right. Returns (nodes_by_id, routed_edges, width, height)."""
+    to right. With exact_rank (node id -> column) every node sits in its
+    column (architecture lanes); edges inside one column are drawn as arcs.
+    Returns (nodes_by_id, routed_edges, width, height)."""
     byid = {n.id: n for n in nodes}
+    same = []
+    if exact_rank is not None:
+        same = [e for e in edges if e["src"] in byid and e["dst"] in byid and e["src"] != e["dst"]
+                and exact_rank.get(e["src"], 0) == exact_rank.get(e["dst"], 0)]
+        edges = [e for e in edges if e not in same]
     E = [(e["src"], e["dst"]) for e in edges if e["src"] in byid and e["dst"] in byid and e["src"] != e["dst"]]
     Eattr = [e for e in edges if e["src"] in byid and e["dst"] in byid and e["src"] != e["dst"]]
     selfloops = [e for e in edges if e["src"] == e["dst"] and e["src"] in byid]
@@ -137,10 +144,15 @@ def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_
     for a, b in E:
         connected.add(a)
         connected.add(b)
+    if exact_rank is not None:
+        connected = set(byid)
     isolated = [n for n in nodes if n.id not in connected]
     main = [n for n in nodes if n.id in connected]
     ids = [n.id for n in main]
-    rev = _break_cycles(ids, E)
+    if exact_rank is not None:
+        rev = set(i for i, (a, b) in enumerate(E) if exact_rank.get(a, 0) > exact_rank.get(b, 0))
+    else:
+        rev = _break_cycles(ids, E)
     dag = [((b, a) if i in rev else (a, b)) for i, (a, b) in enumerate(E)]
     # longest-path ranking
     preds = defaultdict(set)
@@ -166,6 +178,8 @@ def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_
     for i in ids:
         if not preds[i] and succs[i] and not (fixed_rank and i in fixed_rank):
             rank[i] = max(rank[i], min(rank[s] for s in succs[i]) - 1)
+    if exact_rank is not None:
+        rank = {i: exact_rank.get(i, 0) for i in ids}
     # dummy nodes for long edges
     layers = defaultdict(list)
     allnodes = dict((n.id, n) for n in main)
@@ -193,6 +207,8 @@ def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_
             adj_dn[u].append(v)
             adj_up[v].append(u)
     nranks = (max(layers) + 1) if layers else 0
+    for r in range(nranks):
+        layers.setdefault(r, [])
     # initial order: DFS discovery order for stability
     pos = {}
     for r in range(nranks):
@@ -216,6 +232,8 @@ def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_
         sweep(False)
     # coordinates: x by rank (column width = widest node), y stacked then relaxed
     col_w = [max([allnodes[i].w for i in layers[r]] or [0]) for r in range(nranks)]
+    if exact_rank is not None:  # room for same-column arcs and lane headers
+        col_w = [w + (40 if any(exact_rank.get(e["src"]) == r for e in same) else 0) for r, w in enumerate(col_w)]
     xs = []
     x = 0.0
     for r in range(nranks):
@@ -290,10 +308,17 @@ def layered_layout(nodes, edges, rank_gap=90, node_gap=26, fixed_rank=None, max_
     for e in selfloops:
         n = allnodes[e["src"]]
         routed.append(dict(e, points=[(n.x + n.w * 0.7, n.y), (n.x + n.w * 0.3, n.y)], loop=True))
+    for e in same:
+        a, b = allnodes[e["src"]], allnodes[e["dst"]]
+        routed.append(dict(e, points=[(a.x + a.w, a.y + a.h / 2.0), (b.x + b.w, b.y + b.h / 2.0)], arc=True))
     return allnodes, routed, width, height
 
 
-def _path_d(pts, back=False, loop=False):
+def _path_d(pts, back=False, loop=False, arc=False):
+    if arc:
+        (x1, y1), (x2, y2) = pts
+        bulge = 26 + min(60, abs(y2 - y1) * 0.18)
+        return "M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f" % (x1, y1, x1 + bulge, y1, x2 + bulge, y2, x2, y2)
     if loop:
         (x1, y1), (x2, y2) = pts
         return "M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f" % (x1, y1, x1 + 10, y1 - 42, x2 - 10, y2 - 42, x2, y2)
@@ -311,7 +336,14 @@ def _path_d(pts, back=False, loop=False):
     return d
 
 
-def _midpoint(pts, loop=False):
+def _midpoint(pts, loop=False, arc=False):
+    if arc:
+        (x1, y1), (x2, y2) = pts
+        return max(x1, x2) + 22 + min(45, abs(y2 - y1) * 0.13), (y1 + y2) / 2.0
+    return _midpoint_plain(pts, loop)
+
+
+def _midpoint_plain(pts, loop=False):
     if loop:
         (x1, y1), (x2, y2) = pts
         return ((x1 + x2) / 2.0, y1 - 32)
@@ -321,11 +353,19 @@ def _midpoint(pts, loop=False):
     return pts[len(pts) // 2]
 
 
-def render_graph(nodes, edges, title, desc=None, kind="graph", rank_gap=110, node_gap=26, fixed_rank=None, legend=None, pad=24):
-    """Render a layered graph to an SVG string."""
+def render_graph(nodes, edges, title, desc=None, kind="graph", rank_gap=110, node_gap=26, fixed_rank=None, legend=None, pad=24, lanes=None, exact_rank=None):
+    """Render a layered graph to an SVG string. With `lanes` (one title per
+    column) and `exact_rank`, columns are drawn as labelled architecture lanes."""
     if not nodes:
         return ""
-    byid, routed, W, H = layered_layout(nodes, edges, rank_gap=rank_gap, node_gap=node_gap, fixed_rank=fixed_rank)
+    byid, routed, W, H = layered_layout(nodes, edges, rank_gap=rank_gap, node_gap=node_gap, fixed_rank=fixed_rank, exact_rank=exact_rank)
+    head = 44 if lanes else 0
+    if head:
+        for n in byid.values():
+            n.y += head
+        for e in routed:
+            e["points"] = [(x, y + head) for x, y in e["points"]]
+        H += head
     W += pad * 2
     H += pad * 2 + 10
     out = ['<svg class="kbd kbd-%s" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" role="img" aria-label="%s">' % (
@@ -336,6 +376,18 @@ def render_graph(nodes, edges, title, desc=None, kind="graph", rank_gap=110, nod
     out.append('<defs><marker id="arr-%s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
                '<path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>' % kind)
     out.append('<g transform="translate(%d,%d)">' % (pad, pad + 10))
+    if lanes:
+        cols = defaultdict(list)
+        for n in byid.values():
+            if not n.dummy:
+                cols[n.rank].append(n)
+        for r, ns in sorted(cols.items()):
+            if r >= len(lanes) or not lanes[r]:
+                continue
+            x0 = min(n.x for n in ns) - 12
+            x1 = max(n.x + n.w for n in ns) + 12
+            out.append('<g class="lane"><rect class="lane-bg" x="%.1f" y="0" width="%.1f" height="%.1f" rx="10"/>%s</g>' % (
+                x0, x1 - x0, H - pad * 2 - 10, _tspans(wrap(lanes[r], x1 - x0 - 12, 12, 2), (x0 + x1) / 2.0, 18, 14, "lane-t")))
     # edges first
     labels = []
     for e in routed:
@@ -344,11 +396,11 @@ def render_graph(nodes, edges, title, desc=None, kind="graph", rank_gap=110, nod
             cls += " dashed"
         attrs = ' data-src="%s" data-dst="%s"' % (esc(e["src"]), esc(e["dst"]))
         out.append('<path class="%s" d="%s" marker-end="url(#arr-%s)"%s>%s</path>' % (
-            cls.strip(), _path_d(e["points"], e.get("back"), e.get("loop")), kind, attrs,
+            cls.strip(), _path_d(e["points"], e.get("back"), e.get("loop"), e.get("arc")), kind, attrs,
             ("<title>%s</title>" % esc(e.get("title") or e.get("label") or "")) if (e.get("title") or e.get("label")) else ""))
         if e.get("label"):
-            mx, my = _midpoint(e["points"], e.get("loop"))
-            lines = wrap(e["label"], e.get("label_w", 150), 11, 2)
+            mx, my = _midpoint(e["points"], e.get("loop"), e.get("arc"))
+            lines = wrap(e["label"], e.get("label_w", 150), 11, e.get("label_lines", 2))
             lw = max(text_width(l, 11) for l in lines) + 10
             lh = 13 * len(lines) + 4
             labels.append('<g class="elabel"%s><rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="4"/>%s</g>' % (
@@ -472,4 +524,218 @@ def render_sequence(participants, messages, title, lane_w=180, head_h=46, pad=20
                 cls, ref, _tspans(lines, (x1 + x2) / 2.0, y + 12, 15, "mlabel"), " dashed" if m.get("dashed") else "",
                 x1 + (4 if x2 > x1 else -4), ly, x2 + (-6 if x2 > x1 else 6), ly))
     out.append("</svg>")
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------
+# Lane diagram (architecture): fixed columns, compact stacking, side ports
+# --------------------------------------------------------------------------
+
+
+def _bez(p0, p1, p2, p3, t):
+    u = 1 - t
+    return (u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+            u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1])
+
+
+def render_lanes(nodes, edges, lanes, rank, title, desc=None, kind="arch", col_gap=120, node_gap=16, pad=24, head=46, label_max=60):
+    """Architecture-style diagram: one column per lane, nodes stacked compactly in each column and
+    ordered to reduce crossings; edges leave and enter at spread ports on the box sides and are
+    labelled in the gap next to their source, so long edges never hide labels behind boxes."""
+    byid = {n.id: n for n in nodes}
+    merged = {}
+    for e in edges:  # one arrow per pair, labels combined
+        if e.get("src") not in byid or e.get("dst") not in byid or e["src"] == e["dst"]:
+            continue
+        k = (e["src"], e["dst"])
+        if k not in merged:
+            merged[k] = dict(e, _labels=[])
+        m = merged[k]
+        if e.get("label") and e["label"] not in m["_labels"]:
+            m["_labels"].append(e["label"])
+        m["dashed"] = bool(m.get("dashed")) and bool(e.get("dashed"))
+    edges = []
+    for m in merged.values():
+        m["label"] = " · ".join(m.pop("_labels"))[:label_max]
+        edges.append(m)
+    ncols = len(lanes)
+    cols = [[n for n in nodes if rank.get(n.id, 0) == r] for r in range(ncols)]
+    nb = defaultdict(list)
+    for e in edges:
+        nb[e["src"]].append(e["dst"])
+        nb[e["dst"]].append(e["src"])
+    pos = {}
+    for c in cols:
+        for i, n in enumerate(c):
+            pos[n.id] = i / float(max(1, len(c) - 1)) if len(c) > 1 else 0.5
+    for _ in range(8):  # barycentric ordering over all neighbours, columns left to right then back
+        for r in list(range(ncols)) + list(range(ncols - 1, -1, -1)):
+            c = cols[r]
+            if len(c) < 2:
+                continue
+            bary = {n.id: (sum(pos[m] for m in nb[n.id]) / len(nb[n.id])) if nb[n.id] else pos[n.id] for n in c}
+            c.sort(key=lambda n: (bary[n.id], pos[n.id]))
+            for i, n in enumerate(c):
+                pos[n.id] = i / float(len(c) - 1)
+    heights = [sum(n.h for n in c) + node_gap * max(0, len(c) - 1) for c in cols]
+    H = max(heights or [0])
+    col_w = [max([n.w for n in c] or [0]) for c in cols]
+    x = 0.0
+    xs = []
+    for r in range(ncols):
+        xs.append(x)
+        x += (col_w[r] or 60) + col_gap
+    W = x - col_gap
+    for r, c in enumerate(cols):
+        y = (H - heights[r]) / 2.0
+        for n in c:
+            n.x = xs[r] + ((col_w[r] or 60) - n.w) / 2.0
+            n.y = head + y
+            y += n.h + node_gap
+    # move each column as a block towards its neighbours, staying inside the tallest column's height
+    for _ in range(6):
+        for r, c in enumerate(cols):
+            if not c or heights[r] >= H:
+                continue
+            d = [sum(byid[m].y + byid[m].h / 2.0 for m in nb[n.id]) / len(nb[n.id]) - (n.y + n.h / 2.0) for n in c if nb[n.id]]
+            if not d:
+                continue
+            shift = sum(d) / len(d) * 0.6
+            top = c[0].y + shift
+            top = max(head, min(head + H - heights[r], top))
+            delta = top - c[0].y
+            for n in c:
+                n.y += delta
+    H = max([n.y + n.h for n in nodes] or [head]) + 8
+    # ports: spread on the side, ordered by the other end's height
+    side_edges = defaultdict(list)
+    for i, e in enumerate(edges):
+        a, b = byid[e["src"]], byid[e["dst"]]
+        ra, rb = rank.get(a.id, 0), rank.get(b.id, 0)
+        if ra == rb:
+            sa, sb = "R", "R"
+        elif ra < rb:
+            sa, sb = "R", "L"
+        else:
+            sa, sb = "L", "R"
+        side_edges[(a.id, sa)].append((i, b))
+        side_edges[(b.id, sb)].append((i, a))
+        e["_sides"] = (sa, sb)
+    port = {}
+    for (nid, side), lst in side_edges.items():
+        n = byid[nid]
+        lst.sort(key=lambda t: t[1].y + t[1].h / 2.0)
+        k = len(lst)
+        for j, (i, other) in enumerate(lst):
+            off = (j + 1) / float(k + 1) if k > 1 else 0.5
+            y = n.y + 6 + off * (n.h - 12)
+            px = n.x + n.w if side == "R" else n.x
+            port[(i, nid)] = (px, y)
+    # edges that span several columns go round the boxes in between, through the nearest gap
+    for i, e in enumerate(edges):
+        a, b = byid[e["src"]], byid[e["dst"]]
+        ra, rb = rank.get(a.id, 0), rank.get(b.id, 0)
+        p0, p3 = port[(i, a.id)], port[(i, b.id)]
+        pts = [p0]
+        if e["_sides"][0] != e["_sides"][1] and abs(rb - ra) > 1:
+            step = 1 if rb > ra else -1
+            for r in range(ra + step, rb, step):
+                c = sorted(cols[r], key=lambda n: n.y)
+                if not c:
+                    continue
+                x0, x1 = xs[r] - 10, xs[r] + col_w[r] + 10
+                mid = (x0 + x1) / 2.0
+                t = (mid - p0[0]) / float(p3[0] - p0[0]) if p3[0] != p0[0] else 0.5
+                ly = pts[-1][1] + (p3[1] - pts[-1][1]) * max(0.0, min(1.0, t))
+                if not any(n.y - 6 <= ly <= n.y + n.h + 6 for n in c):
+                    continue
+                cands = [c[0].y - 12] + [(c[k].y + c[k].h + c[k + 1].y) / 2.0 for k in range(len(c) - 1)
+                                         if c[k + 1].y - (c[k].y + c[k].h) >= 10] + [c[-1].y + c[-1].h + 12]
+                gy = min(cands, key=lambda y: abs(y - ly))
+                pts += [(x0, gy), (x1, gy)] if step > 0 else [(x1, gy), (x0, gy)]
+                H = max(H, gy + 12)
+        pts.append(p3)
+        e["_pts"] = pts
+    Wt, Ht = W + pad * 2, H + pad * 2
+    out = ['<svg class="kbd kbd-%s" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d" role="img" aria-label="%s">' % (
+        kind, math.ceil(Wt), math.ceil(Ht), math.ceil(Wt), math.ceil(Ht), esc(title))]
+    out.append("<title>%s</title>" % esc(title))
+    if desc:
+        out.append("<desc>%s</desc>" % esc(desc))
+    out.append('<defs><marker id="arr-%s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+               '<path d="M0,0 L10,5 L0,10 z" class="arrowhead"/></marker></defs>' % kind)
+    out.append('<g transform="translate(%d,%d)">' % (pad, pad))
+    for r in range(ncols):
+        if not cols[r] or not lanes[r]:
+            continue
+        x0, x1 = xs[r] - 14, xs[r] + col_w[r] + 14
+        out.append('<g class="lane"><rect class="lane-bg" x="%.1f" y="0" width="%.1f" height="%.1f" rx="10"/>%s</g>' % (
+            x0, x1 - x0, H, _tspans(wrap(lanes[r], x1 - x0 - 12, 12, 2), (x0 + x1) / 2.0, 20, 14, "lane-t")))
+    labels = []
+    for i, e in enumerate(edges):
+        a, b = byid[e["src"]], byid[e["dst"]]
+        p0, p3 = port[(i, a.id)], port[(i, b.id)]
+        sa, sb = e["_sides"]
+        if sa == sb:  # same column: arc to the right
+            bulge = 34 + min(70, abs(p3[1] - p0[1]) * 0.25)
+            p1, p2 = (p0[0] + bulge, p0[1]), (p3[0] + bulge, p3[1])
+        else:
+            dx = max(50.0, abs(p3[0] - p0[0]) * 0.45)
+            p1 = (p0[0] + (dx if sa == "R" else -dx), p0[1])
+            p2 = (p3[0] + (-dx if sb == "L" else dx), p3[1])
+        cls = "edge %s%s" % (e.get("cls") or "", " dashed" if e.get("dashed") else "")
+        attrs = ' data-src="%s" data-dst="%s"' % (esc(e["src"]), esc(e["dst"]))
+        pts = e.get("_pts") or [p0, p3]
+        if len(pts) > 2:  # routed: smooth horizontal-tangent curves between the waypoints
+            d = ["M%.1f,%.1f" % pts[0]]
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                if abs(ay - by) < 0.5:
+                    d.append("L%.1f,%.1f" % (bx, by))
+                else:
+                    hx = (bx - ax) / 2.0
+                    d.append("C%.1f,%.1f %.1f,%.1f %.1f,%.1f" % (ax + hx, ay, bx - hx, by, bx, by))
+            dstr = " ".join(d)
+        else:
+            dstr = "M%.1f,%.1f C%.1f,%.1f %.1f,%.1f %.1f,%.1f" % (p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1])
+        out.append('<path class="%s" d="%s" marker-end="url(#arr-%s)"%s><title>%s</title></path>' % (
+            cls.strip(), dstr, kind, attrs, esc(e.get("title") or e.get("label") or "")))
+        if e.get("label") and len(pts) > 2:  # label in the gap beside the source, on the first leg
+            gx = (a.x + a.w + 6 + col_gap / 2.0) if sa == "R" else (a.x - col_gap / 2.0 - 6)
+            my = (pts[0][1] + pts[1][1]) / 2.0
+            lines = wrap(e["label"], e.get("label_w", col_gap - 14), 11.5, e.get("label_lines", 2))
+            lw = max(text_width(l, 11.5) for l in lines) + 10
+            lh = 13 * len(lines) + 4
+            labels.append([gx, my, lw, lh, attrs, lines])
+        elif e.get("label"):
+            span = max(1, abs(rank.get(b.id, 0) - rank.get(a.id, 0)))
+            t = 0.5 if span == 1 or sa == sb else min(0.5, 0.42 / span)
+            mx, my = _bez(p0, p1, p2, p3, t)
+            if sa != sb and span > 1:  # keep the label in the gap beside the source column
+                gx = (a.x + a.w + 6 + col_gap / 2.0) if sa == "R" else (a.x - col_gap / 2.0 - 6)
+                mx = gx
+            lines = wrap(e["label"], e.get("label_w", col_gap - 14), 11.5, e.get("label_lines", 2))
+            lw = max(text_width(l, 11.5) for l in lines) + 10
+            lh = 13 * len(lines) + 4
+            labels.append([mx, my, lw, lh, attrs, lines])
+    # labels that would overlap (several edges leaving the same box) are pushed apart vertically
+    labels.sort(key=lambda L: (L[1], L[0]))
+    for _ in range(4):
+        moved = False
+        for i in range(len(labels)):
+            for j in range(i + 1, len(labels)):
+                A, B = labels[i], labels[j]
+                if abs(A[0] - B[0]) * 2 < A[2] + B[2] and abs(A[1] - B[1]) * 2 < A[3] + B[3] + 4:
+                    need = (A[3] + B[3]) / 2.0 + 3 - (B[1] - A[1])
+                    A[1] -= need / 2.0
+                    B[1] += need / 2.0
+                    moved = True
+        labels.sort(key=lambda L: (L[1], L[0]))
+        if not moved:
+            break
+    for mx, my, lw, lh, attrs, lines in labels:
+        out.append('<g class="elabel"%s><rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="4"/>%s</g>' % (
+            attrs, mx - lw / 2.0, my - lh / 2.0, lw, lh, _tspans(lines, mx, my - lh / 2.0 + 12.5, 13)))
+    for n in nodes:
+        out.append(_render_node(n))
+    out.append("</g></svg>")
     return "".join(out)

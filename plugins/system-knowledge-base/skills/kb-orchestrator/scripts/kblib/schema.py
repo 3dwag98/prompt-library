@@ -9,7 +9,7 @@ import os
 
 from .common import COLLECTIONS, STATUSES
 
-PHASES = ["census", "code", "integration", "docs", "jira", "capability", "process", "lifecycle", "context", "verify", "narrative"]
+PHASES = ["census", "code", "integration", "docs", "jira", "capability", "process", "lifecycle", "context", "verify", "narrative", "topic"]
 EVIDENCE_TYPES = {"code", "config", "contract", "sql", "doc", "jira", "git", "stitch"}
 CODE_EVIDENCE = {"code", "config", "contract", "sql", "stitch"}
 DOC_EVIDENCE = {"doc", "jira"}
@@ -162,10 +162,42 @@ def validate_output(data, expected_phase=None):
     for i, v in enumerate(data.get("fact_verdicts", []) or []):
         if v.get("verdict") not in ("confirmed", "rejected", "corrected"):
             errors.append("fact_verdicts[%d]: verdict must be confirmed|rejected|corrected" % i)
+    if phase == "topic":
+        if not data.get("topic"):
+            errors.append("topic phase output needs 'topic' (the topic slug from the packet)")
+        for i, w in enumerate(data.get("walkthrough") or []):
+            where = "walkthrough[%d]" % i
+            if not isinstance(w, dict) or not w.get("name"):
+                errors.append("%s needs a 'name'" % where)
+                continue
+            if w.get("status") and w["status"] not in STATUSES:
+                errors.append("%s: status invalid" % where)
+            if not w.get("steps"):
+                errors.append("%s needs 'steps' (each one layer: screen, API, service, data, message, job, external)" % where)
+            for j, step in enumerate(w.get("steps") or []):
+                sw = "%s step %d" % (where, j + 1)
+                if not isinstance(step, dict) or not step.get("action"):
+                    errors.append("%s needs an 'action'" % sw)
+                    continue
+                kinds = _check_evidence(step.get("evidence", []), sw, errors, warnings)
+                if step.get("status") and step["status"] not in STATUSES:
+                    errors.append("%s: status invalid" % sw)
+                if step.get("status") in ("CONFIRMED", "CORROBORATED") and not (kinds & CODE_EVIDENCE):
+                    errors.append("%s: status %s requires code evidence" % (sw, step["status"]))
+                if not step.get("evidence") and step.get("status") not in ("UNRESOLVED", "INFERRED"):
+                    errors.append("%s: cite code evidence, or mark the step INFERRED or UNRESOLVED" % sw)
+                for k, dref in enumerate(step.get("data") or []):
+                    if not isinstance(dref, dict) or not dref.get("table"):
+                        errors.append("%s: data[%d] needs 'table' (and 'columns', 'op')" % (sw, k))
+        for i, im in enumerate(data.get("impact") or []):
+            if not isinstance(im, dict) or not im.get("affected"):
+                errors.append("impact[%d] needs 'affected' (and 'change', 'why', 'evidence')" % i)
+            elif im.get("evidence"):
+                _check_evidence(im["evidence"], "impact[%d]" % i, errors, warnings)
     if phase == "narrative" and not data.get("narrative"):
         errors.append("narrative phase output needs a 'narrative' object")
     total = sum(len(v) for v in ents.values() if isinstance(v, list))
-    if total == 0 and not data.get("verdicts") and phase not in ("narrative",):
+    if total == 0 and not data.get("verdicts") and not data.get("walkthrough") and phase not in ("narrative",):
         warnings.append("output contains no entities - explain why in 'summary' and 'coverage.notes'")
     if not data.get("coverage"):
         warnings.append("coverage section missing (what was read / skipped)")

@@ -116,12 +116,42 @@ the receiving system.
 
 `[ID]` references in narrative text become links in the report.
 
+### Topic phase output
+
+Topic analysts (kb-topic-analysis) add `topic` (the slug from the packet),
+`walkthrough` and `impact` next to the usual `entities`:
+
+```json
+"topic": "order-cancellation",
+"walkthrough": [{"name": "Supervisor cancels an order", "trigger": "PUT /api/orders/{orderId}/cancel", "system": "order-service",
+                 "status": "CONFIRMED",
+                 "steps": [{"action": "Sets the order status to CANCELLED", "layer": "data", "system": "order-service",
+                            "function": "OrderService.cancel", "data": [{"table": "orders", "columns": ["status"], "op": "write"}],
+                            "status": "CONFIRMED", "evidence": [{"type": "code", "repo": "order-service", "path": "...", "lines": [33, 33]}]}]}],
+"impact": [{"change": "Add a new order status", "affected": "reporting-batch daily sales job", "why": "...", "evidence": [...]}]
+```
+
+Each step needs an `action` and code evidence, or `INFERRED` / `UNRESOLVED`
+status. `data[]` entries need `table`; `impact[]` entries need `affected`.
+The merge gathers them per topic into `topics/<slug>/analysis.json`, which the
+topic document renders.
+
+## Machine-derived inputs (no agent writes these)
+
+| File | What it holds |
+|---|---|
+| `snapshots/manifest.json` | Per repository: requested and resolved analysis branch, commit, mode (`archive` export or `in_place`), fallbacks and flags. |
+| `insights/data_model.json` | `tables` [{`name`, `systems`, `entities` (ORM classes mapped to it), `columns` [{`name`, `type`, `values`, `field`, `references`, `written_by`, `read_by`, `filtered_by` (each [{`system`, `path`, `line`, `function`}])}], `readers`, `writers`, `owners`, `shared_write`, `table_level_uses`}], plus `unmapped_access`. The report's data dictionary. |
+| `insights/state_machines.json` | Lifecycles mined from code: enum or status field, states, transitions with the functions that make them, `guard_enforcement` (`on creation`, `checked in code: allowed only from X` / `blocked only from X`, `rows selected by a query filtering on the state`, or not checked = from `*`), writers and anomalies (states declared but never set, set but never declared, changes that never check the current state). The merge adds them to `state_machines` with `mined: true`, and folds them into an analyst's lifecycle of the same entity and field. |
+| `topics/<slug>/footprint.json` | A topic's systems, ranked files and functions (each with reasons), facts by kind, tables and columns touched, state machines, schedules, flows between systems in scope, `impact` (`upstream`, `downstream`, `data_consumers`, `schedules`, `external`, `blast_radius`, `score`), gaps and suggested next topics. |
+| `memory/*` | Saved context, lessons, journal, suggestions and the recall briefing (kb-orchestrator SKILL, "Session start"). |
+
 ## Merge behaviour
 
 * Entities with the same collection and key are merged: evidence, refs and
   list fields are unioned; scalar fields from later phases override earlier
   ones (census < code < integration < docs < jira < capability < process <
-  lifecycle < context < verify).
+  lifecycle < context < verify; topic analysts rank with process tracers).
 * Status is recomputed from the merged evidence: a conflict anywhere makes
   the entity `CONFLICT`; code plus document evidence gives `CORROBORATED`.
 * Document claims linked with `refs` attach their document evidence to the

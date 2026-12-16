@@ -6,4 +6,4 @@ business documents and Jira exports, merge analyst output into a single
 knowledge base, verify it, and render a single-file HTML report.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.2.0"

@@ -24,6 +24,7 @@ import re
 from collections import Counter, defaultdict
 
 from .common import git, is_git_repo, now_iso, read_json, read_jsonl, write_json
+from .snapshot import git_source
 from .rules import TEST_PATH_RE
 from .scanner import load_facts
 
@@ -38,10 +39,10 @@ CS_USING = re.compile(r"(?m)^\s*using\s+([\w.]+)\s*;")
 GO_IMPORT = re.compile(r'"([\w.\-]+/[\w./\-]+)"')
 
 
-def _churn(repo_path, files):
+def _churn(repo_path, files, ref="HEAD"):
     if not is_git_repo(repo_path):
         return None
-    out = git(repo_path, "log", "--since=%d.days" % WINDOW_DAYS, "--no-merges", "--name-only", "--format=@@%ct", timeout=300)
+    out = git(repo_path, "log", ref, "--since=%d.days" % WINDOW_DAYS, "--no-merges", "--name-only", "--format=@@%ct", timeout=300)
     if out is None:
         return None
     known = set(files)
@@ -281,7 +282,8 @@ def run_insights(ws):
         src = [(x["path"], x["lang"]) for x in rows if x.get("lang") in SOURCE_LANGS]
         tests = [p for p, _l in src if TEST_PATH_RE.search(p)]
         prod = [p for p, _l in src if not TEST_PATH_RE.search(p)]
-        ch = _churn(r["path"], [x["path"] for x in rows])
+        git_path, git_ref = git_source(r)
+        ch = _churn(git_path, [x["path"] for x in rows], ref=git_ref)
         edges = _resolve_imports(r["path"], [(p, l) for p, l in src if p in set(prod)])
         root = _module_root(prod)
         root_len = len(root)
@@ -339,7 +341,15 @@ def run_insights(ws):
     all_hot.sort(key=lambda h: -h["score"])
     out["hotspots"] = all_hot[:40]
     write_json(ws.p("insights", "insights.json"), out, indent=1)
-    ws.mark_phase("insights", "done", hotspots=len(out["hotspots"]))
+    from .codemap import CodeMap
+    from .datamodel import build_data_model
+    from .statemine import mine_state_machines
+    cmap = CodeMap(ws)
+    dm = build_data_model(ws, facts, cmap)
+    sms = mine_state_machines(ws, facts, dm, cmap)
+    print("insights: data dictionary %d tables, %d columns (%d with code usage); %d state machines mined (%d implicit)" % (
+        dm["stats"]["tables"], dm["stats"]["columns"], dm["stats"]["columns_with_usage"], len(sms), sum(1 for m in sms if m["kind"] == "implicit")))
+    ws.mark_phase("insights", "done", hotspots=len(out["hotspots"]), tables=dm["stats"]["tables"], state_machines=len(sms))
     print("insights: %d repositories; %d hotspots; module cycles in %d repositories; history available for %d" % (
         len(out["repos"]), len(out["hotspots"]), sum(1 for v in out["repos"].values() if v["module_cycles"]),
         sum(1 for v in out["repos"].values() if v["history_available"])))

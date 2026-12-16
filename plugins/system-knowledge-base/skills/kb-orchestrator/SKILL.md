@@ -31,6 +31,7 @@ smoothed over.
 | `kb-context-map` | Bounded contexts, relations, data ownership, decisions, per-system engineering guides |
 | `kb-verification` | Independent verification and validation gates |
 | `kb-html-report` | Narrative writing and the HTML document |
+| `kb-topic-analysis` | Ad-hoc topic or section deep-dive: footprint, impact / blast radius, traced walk-throughs, a focused HTML document |
 | `context-toolkit` | Code index, ranked maps, search and navigation, change impact, task and repository packs, AGENTS.md, MCP server; used by analysts during the build and by agents afterwards |
 
 Read a skill's `SKILL.md` when you reach its phase. Agent briefs live in each
@@ -49,6 +50,29 @@ skill's `references/` folder; packets point agents at them automatically.
   example `~/kb-work/<system-slug>`). All intermediate files and the report go
   there. The analysed repositories are never written to.
 
+## Session start - recall what was learned (every session, every agent)
+
+```bash
+kbtool recall               # prints and writes memory/RECALL.md: saved context, lessons, suggestions, journal tail
+```
+
+Everything the requester tells you is saved and reused; every mistake becomes
+a lesson that later packets receive automatically. Nothing depends on an
+agent remembering:
+
+| When | Run |
+|---|---|
+| The requester gives scope, an instruction, a fact, a decision, a term or a preference | `kbtool remember --kind scope\|instruction\|fact\|decision\|glossary\|preference\|topic\|feedback "..." [--about <ids or systems>]` |
+| The requester says the knowledge base is wrong | `kbtool correct "..." --about <id>` - becomes an SME note, a lesson and a high-priority question until code confirms it. Code stays the source of truth. |
+| A check, validation or verifier verdict failed | `kbtool learn` (`check` records failed packets as lessons and `validate` runs `learn` itself; run it after verifier verdicts and snapshots) |
+| You found a better way of doing something | `kbtool lesson --category <c> --trigger "<when>" --lesson "<do this instead>" [--phase <p>]` |
+| Deciding what to do next | `kbtool suggest` (stale topics, failing packets, unconfirmed high-impact items, open questions) |
+| Sharing what was learned with another workspace | `memory_dir` in the config points several workspaces at one folder; or `kbtool memory export <file>` / `memory import <file>` |
+
+`kbtool context` and `kbtool lessons` list what is saved. Each packet brief
+carries a "Saved context and lessons learned" section chosen for its phase
+and content, so sub-agents get them without being told.
+
 ## Step 0 - Agree the inputs (checkpoint with the requester)
 
 Collect, in one message if you must ask:
@@ -64,15 +88,23 @@ Collect, in one message if you must ask:
    `references/input-manifest.md`).
 4. Name of the system, audience, depth (`quick`, `standard`, `deep`).
 
+5. The analysis branch: `master` unless the requester says otherwise
+   (`analysis_branch`; per repository `branch`). Working copies on other
+   branches or with local edits are fine: the analysis reads the branch, not
+   the working tree.
+
 If the requester already gave enough, do not ask: write the config and state
-your assumptions in the progress update. Write `$WS/kb.config.json` from
+your assumptions in the progress update. Save what they told you with
+`kbtool remember` (the config is recorded automatically). Write `$WS/kb.config.json` from
 `templates/kb-config.example.json` (field reference:
 `references/input-manifest.md`).
 
 ## Step 1 - Deterministic groundwork (no agents)
 
 ```bash
-kbtool init                 # discovers repositories, records read-only snapshot (commit, dirty state)
+kbtool init                 # discovers repositories; resolves each one's analysis branch (master, then main) and
+                            # exports it read-only with git archive to snapshots/<repo>/ when the working copy is on
+                            # another branch or has local edits (snapshot_mode auto|archive|in_place)
 kbtool census               # language/framework/entry-point/contract/deployable profile per repository
 kbtool scan                 # parallel code scan -> candidate facts with file:line (scan/facts/*.jsonl)
 kbtool index                # code index per repository (symbols, references, calls, imports, ranks) -> ctx/
@@ -81,10 +113,17 @@ kbtool stitch               # cross-repository links, channels, external systems
 kbtool ingest-docs          # documents -> normalised text with section ids (docs/index.json)
 kbtool ingest-jira          # Jira exports -> jira/issues.json
 kbtool git-trace            # Jira keys in commit history -> code areas (git/trace.json)
-kbtool insights             # hotspots, module graph and cycles, churn, co-change, test landscape (insights/insights.json)
+kbtool insights             # hotspots, module graph and cycles, churn, co-change, test landscape (insights/insights.json),
+                            # data dictionary: tables, columns, types, values and every function using each column
+                            # (insights/data_model.json), implicit state machines mined from status writes, guards
+                            # and query filters (insights/state_machines.json)
 kbtool merge                # baseline knowledge base from machine facts
 kbtool status
 ```
+
+`kbtool snapshot` re-resolves the analysis branch later (`--refresh`
+re-exports the repositories whose branch moved); `kbtool status` shows the
+commit analysed per repository and flags fallbacks (no `master`, used `main`).
 
 Report to the requester: repositories found and their inferred types (backend
 service, front end, data pipeline, serverless functions, infrastructure, ...),
@@ -113,6 +152,7 @@ Run each phase with the loop in `references/swarm-protocol.md`:
 | 8 | `context` | kb-context-map | One context mapper for the estate plus one guide writer per system. |
 | 9 | `verify` | kb-verification | Independent sceptics re-read citations for high-impact claims, risk findings first. |
 | 10 | `narrative` | kb-html-report | Plain-language summary and section introductions. |
+| any time | `topic` | kb-topic-analysis | Ad-hoc topics and sections: `kbtool topic --name ...` plans one packet per repository slice. |
 
 Always `merge` after a phase before planning the next one: later planners
 read the merged knowledge base.
@@ -135,6 +175,7 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
 * `read-only respected: False` means a repository changed during the build:
   tell the requester which one; the report states the commits analysed.
 * Open the report yourself (or screenshot it) to check that it renders.
+  It also rebuilds every topic document under `report/topics/`.
 * Hand over: the report path, the counts per catalog, the number of
   high-priority open questions with the top five listed, and anything not
   covered (failed packets, unparsed documents, skipped files).
@@ -143,9 +184,11 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
 
 | Request | What to run |
 |---|---|
-| First full build | Steps 0-3. |
+| First full build | Session start, steps 0-3. |
+| "What does changing X touch?" / "How does X work?" | `kbtool topic --name "X"` (kb-topic-analysis): footprint, impact and a document in minutes from the machine groundwork; topic analysts add verified walk-throughs. |
+| "Explain only this part of the monolith / this service" | `kbtool topic --name "<section>" --include "<repo>:<glob>"` - section mode: everything in the globs, its boundary, upstream and downstream. |
 | "Go deeper on X" | `scan --repos X`, `plan --phase code --depth deep`, code swarm for X, then integration/process/verify for affected items, merge, validate, report. |
-| Code changed since last build | `ctx changed` lists knowledge that cites changed code. Then `init` (new snapshot), `census`, `scan`, `index`, `stitch`, `insights`, and re-plan each swarm phase: unchanged packets keep `done`; run only the pending ones. |
+| Code changed since last build | `kbtool snapshot --refresh` (the analysis branch moved?), `ctx changed` lists knowledge that cites changed code. Then `census`, `scan`, `index`, `stitch`, `insights`, and re-plan each swarm phase: unchanged packets keep `done`; run only the pending ones. `kbtool topics` shows which topic documents are stale; `kbtool topic --name ... --refresh` rebuilds one. |
 | Agent-ready outputs | After the report: `ctx export --out $WS/export` (Markdown, lookup.json, llms.txt), `ctx agents-md --out $WS/agents` (one AGENTS.md per repository), `ctx memory-bank --out $WS/memory-bank`; offer the MCP server (`context-toolkit/scripts/ctx_mcp.py --workspace $WS`). |
 | New documents / Jira only | `ingest-docs` / `ingest-jira`, docs/jira swarms, merge, validate, report. |
 | Quick look | `depth: quick`, skip `verify`, narrative only for the executive group. Say clearly in the hand-over that it is a quick pass. |
@@ -154,7 +197,9 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
 
 1. **Read-only.** Never edit, format, build, install, run tests or start
    anything in an analysed repository. Use only file reads and the toolkit.
-   `git` read commands are fine.
+   `git` read commands are fine. Analyse the analysis branch (`master`), as
+   exported to `snapshots/`, never a feature branch that happens to be
+   checked out.
 2. **Evidence.** Every entity and every process step cites code
    (`repo` + `path` + `lines`) or, for document-only statements, the document
    section. Status labels follow `references/evidence-model.md`.
@@ -167,16 +212,22 @@ kbtool report               # -> $WS/report/<system>-knowledge-base.html
    knowledge base.
 6. **Context discipline.** The orchestrator never bulk-reads code or agent
    outputs; it works from tool summaries and agents' short replies.
+7. **Save and learn.** Save every piece of context the requester gives
+   (`remember`, `correct`) the moment it is given; run `learn` after every
+   failed check. Start every session with `recall`.
 
 ## Files in the workspace
 
 ```
 kb.config.json        state.json          PROGRESS.md
+snapshots/<repo>/     snapshots/manifest.json              (analysis-branch exports, read-only copies)
+memory/               (context.jsonl, lessons.jsonl, journal.jsonl, suggestions.json, RECALL.md; or memory_dir)
 census/               scan/facts/         scan/context/        stitch/links.json   stitch/infra.json
-ctx/<repo>/           insights/insights.json
+ctx/<repo>/           insights/insights.json   insights/data_model.json   insights/state_machines.json
 docs/index.json       docs/text/          docs/fetched/        jira/issues.json   git/trace.json
 packets/<phase>/      raw/<phase>/        kb/kb.json           kb/validation.json
-report/<system>-knowledge-base.html
+topics/index.json     topics/<slug>/footprint.json|footprint.md|analysis.json
+report/<system>-knowledge-base.html        report/topics/<slug>.html
 ```
 
 ## Troubleshooting
@@ -189,3 +240,6 @@ report/<system>-knowledge-base.html
 | Agents report the packet is too big | Lower `--target-loc` / use `--depth deep` for that repository. |
 | A document is `needs-agent-read` (scanned PDF, legacy Office) | Assign it to a document analyst who reads it directly, or ask for a text export. |
 | Report too large to open comfortably | Use `depth: quick` for adjacent repositories or exclude generated code with `exclude_globs`. |
+| A repository has no `master` | It falls back to `branch_fallbacks` (default `main`, then `HEAD`) and is flagged; set `branch` on that repository to be explicit. |
+| A topic footprint is far too broad | Add rarer words with `--query`, scope it with `--include`, or give `--seed` names; check `footprint.md` for the reasons each file was included. |
+| The same mistake keeps coming back | `kbtool lessons` - is there a lesson for it? If not, add one with `kbtool lesson`; packets planned afterwards carry it. |

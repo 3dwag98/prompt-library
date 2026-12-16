@@ -797,6 +797,18 @@ def docx_bytes(paragraphs):
     return buf.getvalue()
 
 
+FEATURE_ONLY = """from fastapi import APIRouter
+
+router = APIRouter(prefix="/api/express-refunds")
+
+
+@router.post("")
+def express_refund_unmerged(req):
+    req.status = "EXPRESS_PAID"
+    return req
+"""
+
+
 def git(cwd, *args):
     subprocess.run(["git", "-C", cwd] + list(args), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    env=dict(os.environ, GIT_AUTHOR_NAME="Fixture", GIT_AUTHOR_EMAIL="fixture@invalid", GIT_COMMITTER_NAME="Fixture",
@@ -816,6 +828,14 @@ def main(target):
         git(root, "add", "-A")
         msg = {"order-service": "ORD-101 cancel unpaid orders job", "payment-service": "ORD-102 refund approval limit"}.get(repo, "initial import")
         git(root, "commit", "-q", "-m", msg)
+        git(root, "branch", "-M", "master")
+        if repo == "payment-service":
+            # a developer's working copy on an unmerged feature branch: the knowledge base must describe master
+            git(root, "checkout", "-q", "-b", "feature/express-refunds")
+            with open(os.path.join(root, "app", "express.py"), "w", encoding="utf-8") as fh:
+                fh.write(FEATURE_ONLY)
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "ORD-150 express refunds (not merged)")
     docs = os.path.join(target, "docs")
     os.makedirs(docs, exist_ok=True)
     with open(os.path.join(docs, "refund-sop.md"), "w", encoding="utf-8") as fh:
@@ -834,6 +854,8 @@ def main(target):
         "documents": [{"path": docs, "type": "sop", "authority": "approved"}],
         "jira": [{"path": os.path.join(target, "jira.csv")}],
         "depth": "standard",
+        "analysis_branch": "master",
+        "context_notes": ["The product owner's main concern is refunds above the approval limit."],
     }
     import json
     with open(os.path.join(target, "kb.config.json"), "w", encoding="utf-8") as fh:

@@ -282,7 +282,8 @@ class ContextViews(object):
                 trs = [t for t in sm.get("transitions") or [] if isinstance(t, dict)]
                 trows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
                     esc(t.get("from") or "start"), esc(t.get("to") or ""), self.linkify(t.get("trigger") or t.get("event") or ""),
-                    self.linkify(t.get("guard") or ""), self.cites(t.get("evidence") or t.get("writers_evidence"), 3)) for t in trs[:60])
+                    self.linkify(t.get("guard") or t.get("guard_enforcement") or ""), self.cites(t.get("evidence") or t.get("writers_evidence"), 3)) for t in trs[:60])
+                gaps = "".join("<li>%s</li>" % self.linkify(x) for x in (sm.get("anomalies_found") or sm.get("anomalies") or []) if isinstance(x, str))
                 parts = sm.get("parts") or []
                 prow = "".join("<li>%s <span class=\"muted\">%s</span> %s</li>" % (self.sys_ref(p.get("system")) if p.get("system") else "", esc(p.get("role") or ""),
                                                                                    esc(p.get("machine") or p.get("note") or "")) for p in parts if isinstance(p, dict))
@@ -290,11 +291,13 @@ class ContextViews(object):
                 fl = "".join("<li>%s %s</li>" % (self.finding_chip(f.get("label")), self.ref(f["id"])) for f in linked)
                 meta = " ".join(x for x in (('<span class="chip">%s</span>' % esc(sm["kind"])) if sm.get("kind") else "",
                                             self.sys_ref(sm.get("system")) if sm.get("system") else "") if x)
-                out.append('<div class="card"><h3>%s %s %s</h3>%s%s%s%s%s</div>' % (
+                out.append('<div class="card"><h3>%s %s %s</h3>%s%s%s%s%s%s</div>' % (
                     self.ref(sm["id"]), self.badge(sm.get("status"), True), meta,
-                    self.figure(svg, "States and the changes between them found in code. Dashed: not evidenced in the provided code.") if svg else "",
+                    self.figure(svg, "States and the changes between them found in code. The dot is creation; a double border marks a final state; "
+                                     "'any state' means the code does not check the current state. Dashed: not confirmed in the provided code.") if svg else "",
+                    ('<h4>What the code shows that needs a decision</h4><ul class="inv">%s</ul>' % gaps) if gaps else "",
                     ('<h4>Rules every change must keep</h4><ul class="inv">%s</ul>' % inv) if inv else "",
-                    ('<details><summary>Transitions (%d)</summary><table class="mini"><thead><tr><th>From</th><th>To</th><th>Trigger</th><th>Guard</th>'
+                    ('<details><summary>Transitions (%d)</summary><table class="mini"><thead><tr><th>From</th><th>To</th><th>Trigger</th><th>Current state checked</th>'
                      '<th>Where</th></tr></thead><tbody>%s</tbody></table></details>' % (len(trs), trows)) if trows else "",
                     ('<h4>Spans systems</h4><ul>%s</ul>' % prow) if prow else "",
                     ('<h4>Risks</h4><ul class="plain">%s</ul>' % fl) if fl else ""))

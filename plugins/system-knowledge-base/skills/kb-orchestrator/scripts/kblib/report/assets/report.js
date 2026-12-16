@@ -221,13 +221,65 @@
     el.addEventListener("blur", function () { tip.style.display = "none"; });
   });
 
+  /* ---------------- diagrams: download as a standalone SVG (styles and theme colours inlined) ---------------- */
+  function downloadSvg(svg, fig) {
+    var clone = svg.cloneNode(true);
+    clone.setAttribute("width", svg.getAttribute("viewBox").split(" ")[2]);
+    clone.setAttribute("height", svg.getAttribute("viewBox").split(" ")[3]);
+    var css = "", root = getComputedStyle(doc.documentElement), vars = [];
+    for (var i = 0; i < root.length; i++) { if (root[i].indexOf("--") === 0) vars.push(root[i] + ":" + root.getPropertyValue(root[i])); }
+    Array.prototype.forEach.call(doc.styleSheets, function (sh) {
+      try { Array.prototype.forEach.call(sh.cssRules, function (r) { if (r.selectorText && /\.kbd|\.node|\.edge|\.lane/.test(r.selectorText)) css += r.cssText + "\n"; }); } catch (e) { }
+    });
+    var st = doc.createElementNS("http://www.w3.org/2000/svg", "style");
+    st.textContent = "svg{" + vars.join(";") + ";font-family:" + root.getPropertyValue("--font") + ";background:" + root.getPropertyValue("--surface") + "}\n" + css;
+    clone.insertBefore(st, clone.firstChild);
+    var blob = new Blob(['<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(clone)], { type: "image/svg+xml" });
+    var a = doc.createElement("a"); a.href = URL.createObjectURL(blob);
+    a.download = ((fig.id || (svg.getAttribute("aria-label") || "diagram")).replace(/[^\w-]+/g, "-").toLowerCase()) + ".svg";
+    doc.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  /* ---------------- drill-down and dictionary: filter, expand all ---------------- */
+  $$(".xtools").forEach(function (bar) {
+    var sec = bar.closest("section") || doc;
+    var input = $(".xfilter", bar);
+    var blocks = function () { return $$("details.xsys, details.xtable", sec); };
+    if (input) input.addEventListener("input", function () {
+      var q = input.value.toLowerCase().trim();
+      blocks().forEach(function (d) {
+        if (!q) { d.classList.remove("hidden-by-filter"); $$("details.xep, details.xp", d).forEach(function (x) { x.classList.remove("hidden-by-filter"); }); return; }
+        var inner = $$("details.xep, details.xp", d), any = false;
+        inner.forEach(function (x) { var hit = x.textContent.toLowerCase().indexOf(q) >= 0; x.classList.toggle("hidden-by-filter", !hit); if (hit) any = true; });
+        var self = (d.getAttribute("data-text") || $("summary", d).textContent).toLowerCase().indexOf(q) >= 0;
+        if (self) inner.forEach(function (x) { x.classList.remove("hidden-by-filter"); });
+        d.classList.toggle("hidden-by-filter", !(self || any));
+        if (any && !self) d.open = true;
+      });
+    });
+    $$(".xall", bar).forEach(function (b) {
+      b.addEventListener("click", function () { var on = b.getAttribute("data-open") === "1"; $$("details", sec).forEach(function (d) { if (!d.closest("figure")) d.open = on; }); });
+    });
+  });
+  // jump links into the drill-down open the target and its parents
+  doc.addEventListener("click", function (e) {
+    var a = e.target.closest("a.xjump");
+    if (!a) return;
+    var t = doc.getElementById(a.getAttribute("href").slice(1));
+    if (!t) return;
+    e.preventDefault();
+    for (var p = t; p; p = p.parentElement) { if (p.tagName === "DETAILS") p.open = true; }
+    t.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
   /* ---------------- diagrams: zoom, pan, fullscreen, highlight ---------------- */
   $$("figure.diagram").forEach(function (fig) {
     var view = $(".dg-view", fig), svg = $("svg", view);
     if (!svg) return;
     var W = parseFloat(svg.getAttribute("width")), H = parseFloat(svg.getAttribute("height")), scale = 1;
     function apply() { svg.setAttribute("width", Math.round(W * scale)); svg.setAttribute("height", Math.round(H * scale)); }
-    function fit() { var avail = Math.max(200, view.clientWidth - 20); scale = Math.min(1, avail / W); apply(); }
+    // fit to the width, but never shrink text below a readable size: wide diagrams scroll instead
+    function fit() { var avail = Math.max(200, view.clientWidth - 20); scale = Math.max(Math.min(1, avail / W), Math.min(1, 0.62)); apply(); }
     fit();
     window.addEventListener("resize", function () { if (scale <= 1) fit(); });
     $$(".dg-tools button", fig).forEach(function (b) {
@@ -236,6 +288,8 @@
         if (z === "in") { scale = Math.min(4, scale * 1.25); apply(); }
         else if (z === "out") { scale = Math.max(0.15, scale / 1.25); apply(); }
         else if (z === "fit") fit();
+        else if (z === "all") { scale = Math.max(0.15, Math.min(1, (view.clientWidth - 20) / W)); apply(); }
+        else if (z === "svg") downloadSvg(svg, fig);
         else if (z === "full") {
           if (doc.fullscreenElement) doc.exitFullscreen();
           else if (fig.requestFullscreen) fig.requestFullscreen().then(function () { setTimeout(fit, 60); }).catch(function () { fig.classList.toggle("fs"); fit(); });
@@ -255,7 +309,7 @@
     window.addEventListener("pointermove", function (e) { if (drag) { view.scrollLeft = drag.l - (e.clientX - drag.x); view.scrollTop = drag.t - (e.clientY - drag.y); } });
     window.addEventListener("pointerup", function () { drag = null; view.classList.remove("drag"); });
     // neighbourhood highlight on graph diagrams
-    if (svg.classList.contains("kbd-land") || svg.classList.contains("kbd-msg") || svg.classList.contains("kbd-er") || svg.classList.contains("kbd-sm")) {
+    if (svg.classList.contains("kbd-land") || svg.classList.contains("kbd-msg") || svg.classList.contains("kbd-er") || svg.classList.contains("kbd-sm") || svg.classList.contains("kbd-arch")) {
       $$(".node", svg).forEach(function (n) {
         var id = n.getAttribute("data-node");
         function on() {

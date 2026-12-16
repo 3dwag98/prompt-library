@@ -33,7 +33,7 @@ class Session(object):
         if self.ws:
             for r in self.ws.repos():
                 if r.get("path") and os.path.isdir(r["path"]):
-                    self.repos.append({"name": r["name"], "path": r["path"]})
+                    self.repos.append({"name": r["name"], "path": r["path"], "source_path": r.get("source_path")})
         for p in repos or ():
             ap = os.path.abspath(p)
             if not os.path.isdir(ap):
@@ -103,8 +103,10 @@ class Session(object):
     def safe_out(self, path):
         ap = os.path.abspath(path)
         for r in self.repos:
-            if I._inside(ap, r["path"]):
-                raise SystemExit("Refusing to write inside an analysed repository (%s). Choose an output folder outside it." % ap)
+            # the analysed copy and, when the analysis branch was exported, the working copy it came from
+            for root in (r.get("path"), r.get("source_path")):
+                if root and I._inside(ap, root):
+                    raise SystemExit("Refusing to write inside an analysed repository (%s). Choose an output folder outside it." % ap)
         return ap
 
 

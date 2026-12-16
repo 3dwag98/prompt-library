@@ -31,11 +31,29 @@ themes, Business / Functional / Technical depth switch) with:
 * **Summary**: executive summary, key figures and findings, the system
   landscape, and the **context map** (bounded contexts, who depends on whom,
   data ownership with shared writes flagged).
+* **Architecture**: the whole estate by layer (people, front ends, gateway,
+  services, messaging, batch and pipelines, data stores, external parties)
+  and one diagram per application showing who uses it, its entry points,
+  its modules and what it depends on.
+* **Functional drill-down**: system -> capability / screen / API / consumer /
+  schedule -> the chain of functions it runs, each with its code, the table
+  columns it reads, writes or filters, what it rejects, the states it sets
+  and the calls and messages it sends, followed into the next repository.
+* **Topic documents**: for any ad-hoc topic ("order cancellation") or any
+  section of a large system (`billing-core:src/invoicing/**`), a focused
+  document from architecture down to code lines and columns, with the
+  topic's footprint and blast radius: callers, callees, other code on the
+  same data, schedules, external parties.
 * **Functional view**: capabilities, end-to-end business processes with
   sequence diagrams across systems, screens, roles, business rules, the data
-  model, and **lifecycles & risks** (state diagrams, invariants, and risk
-  findings labelled Confirmed, Likely or Fragile with the failing sequence,
-  a fix, a regression test and a production check).
+  model, a **data dictionary** (every table and column with type, values,
+  references and every function that reads, writes or filters it, across
+  repositories), and **lifecycles & risks** (state diagrams including the
+  implicit state machines mined from code - status writes, the checks made
+  on the current state, query filters - with invariants, gaps such as
+  states declared but never set, and risk findings labelled Confirmed,
+  Likely or Fragile with the failing sequence, a fix, a regression test and
+  a production check).
 * **Technical view**: integrations, the API catalog, **schedules, pipelines &
   outputs** (24-hour timeline, Airflow DAG dependencies, task graphs),
   **cloud infrastructure** (event wiring from Terraform and which code runs
@@ -43,7 +61,8 @@ themes, Business / Functional / Technical depth switch) with:
   start-here files, module graph, tests, conventions, runbooks, decisions).
 * **Traceability and reference**: document claims marked corroborated,
   conflicting or documented only; Jira mapped to capabilities and code;
-  glossary; open questions; repositories and commits analysed; method.
+  glossary; open questions; repositories, analysis branch and commits
+  analysed; **saved context & lessons** (what was learned, and what to look at next); method.
 
 Every item opens a panel with its evidence: repository, file and line range
 with a redacted excerpt, or the document section with a quote.
@@ -62,6 +81,7 @@ with a redacted excerpt, or the document section with a quote.
 | `kb-context-map` | Bounded contexts, relations, data ownership, decisions, per-system engineering guides. |
 | `kb-verification` | Citation validation and sceptic verifiers for high-impact statements. |
 | `kb-html-report` | Narrative writing and the HTML document. |
+| `kb-topic-analysis` | Ad-hoc topic or section deep-dive for impact analysis: footprint, blast radius, traced walk-throughs and a focused HTML document. |
 | `context-toolkit` | Code index, maps, search, navigation, impact, task and repository packs, AGENTS.md and memory-bank generation, knowledge-base packs, MCP server. Works on any repository, and on a knowledge-base workspace. |
 
 ### Context engineering and agent skills
@@ -88,6 +108,8 @@ kb.config.json
   analysts: census -> code -> integration -> docs + jira -> capability -> process -> lifecycle -> context        one work packet each,
             -> verify -> narrative   (merge after each phase)                                                   in parallel when possible
   validate -> report                                                                                            one offline HTML file
+  topic --name "..." | --include repo:glob  ->  footprint + impact -> topic analysts -> merge -> report          one document per topic
+  recall / remember / correct / lesson / learn / suggest                                                        saved context and lessons
   context toolkit: map / search / task / impact / pack / agents-md / ask / export / MCP server                  for agents afterwards
 ```
 
@@ -106,6 +128,14 @@ kb.config.json
 * **Merge and validate**: deterministic ids, statuses recomputed from
   evidence, citations checked against the files, secrets and personal data
   checked, repositories confirmed unchanged.
+* **Analysis branch**: every repository is analysed at its `master` branch
+  (configurable, with fallbacks), exported read-only with `git archive` when
+  the working copy is on another branch or has local edits.
+* **Memory and learning**: context the requester gives (scope, corrections,
+  decisions, terms, preferences) is saved as it is given; failed checks,
+  validation errors and verifier verdicts become lessons; both are added to
+  every later work packet and to the briefing a new session reads first
+  (`kbtool recall`). A shared `memory_dir` carries them across workspaces.
 
 ## Using it
 
@@ -121,9 +151,21 @@ folder, or this folder as a plugin), then ask, for example:
 **With any other agent**: point it at `AGENTS.md` in this folder; it says
 which file to read for each job.
 
+For impact analysis of one topic or one part of a large system:
+
+> What would changing how orders are cancelled touch? Go deep, down to the
+> code and columns.
+
+> Explain everything under billing-core/src/invoicing in depth.
+
 **From a terminal**, without an agent:
 
 ```bash
+K="python3 skills/kb-orchestrator/scripts/kbtool.py --workspace ~/kb-work/estate"
+$K recall                                              # what earlier sessions saved and learned
+$K topic --name "order cancellation"                   # footprint, impact, packets, report/topics/order-cancellation.html
+$K topic --name "Invoicing" --include "billing-core:src/invoicing/**"   # section mode
+$K remember --kind scope "Cancellation also happens in the admin tool"
 python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo map --budget 1500
 python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo task "add a refund reason" --budget 6000
 python3 skills/context-toolkit/scripts/ctx.py --repo /path/to/repo pack --out /tmp/repo.md --budget 120000
@@ -152,8 +194,10 @@ by any connector the agent has (see
 ## Guarantees
 
 * **Read-only**: analysed repositories are never modified, built or run.
-  Workspaces, indexes and outputs live outside them, and writing inside one
-  is refused. A snapshot taken at `init` is checked again at `validate`.
+  Workspaces, indexes, snapshots, memory and outputs live outside them, and
+  writing inside one is refused. The analysis branch is read with
+  `git archive` and other read-only git commands. A snapshot taken at
+  `init` is checked again at `validate`.
 * **Code first**: documents and Jira never confirm behaviour on their own.
 * **Flag, do not guess**: INFERRED needs reasoning, DOC_ONLY and CONFLICT are
   shown as such, UNRESOLVED raises an open question, Likely risk findings name
@@ -188,7 +232,8 @@ and agent script on generated fixtures (also runnable on its own).
 
 `examples/larkspur-order-management-knowledge-base.html` is a report
 generated by the smoke test for the fictional Larkspur estate with simulated
-analyst outputs.
+analyst outputs; `examples/topics/` holds two topic documents from the same
+run (a topic and a section).
 
 ## Layout
 
@@ -200,7 +245,8 @@ system-knowledge-base/
     kb-orchestrator/           SKILL.md, references/, templates/, scripts/kbtool.py + kblib/ (build toolkit, report, ctx/ context engine)
     context-toolkit/           SKILL.md, references/recipes.md, scripts/ctx.py, scripts/ctx_mcp.py
     kb-census/ kb-code-mining/ kb-integration-mapping/ kb-docs-ingestion/ kb-functional-synthesis/
-    kb-lifecycle-audit/ kb-context-map/ kb-verification/ kb-html-report/      SKILL.md + references/
+    kb-lifecycle-audit/ kb-context-map/ kb-verification/ kb-html-report/ kb-topic-analysis/
+                               SKILL.md + references/
     context-engineering/       SKILL.md (hub), references/, scripts/ctxio.py (shared by the scripts below)
     context-diagnosis/ context-budgeting/ context-compaction/ agent-memory/ agent-orchestration/
     agent-tool-design/ agent-evaluation/ agent-harness/ instruction-security/ llm-project-planning/

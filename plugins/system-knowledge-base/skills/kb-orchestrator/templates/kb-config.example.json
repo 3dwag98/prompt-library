@@ -5,9 +5,18 @@
   "audience": "Product Owners and Subject-Matter Experts",
   "depth": "standard",
 
+  "analysis_branch": "master",
+  "branch_fallbacks": ["main", "HEAD"],
+  "snapshot_mode": "auto",
+  "memory_dir": "/work/kb-memory/claims",
+  "context_notes": [
+    "Claims above 10,000 always need a second approver - check where the code enforces it.",
+    "The legacy fax intake is out of scope."
+  ],
+
   "repos": [
     {"path": "/work/src/claims-portal", "role": "core", "display_name": "Claims Portal (web)", "notes": "Customer and agent facing UI"},
-    {"path": "/work/src/claims-service", "role": "core", "aliases": ["claims-api", "claimsvc"]}
+    {"path": "/work/src/claims-service", "role": "core", "aliases": ["claims-api", "claimsvc"], "branch": "release/main"}
   ],
   "repo_roots": [
     {"path": "/work/src/platform", "role": "adjacent",

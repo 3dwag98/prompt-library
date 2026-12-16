@@ -14,7 +14,7 @@ from ..common import file_language, git, now_iso, read_json, read_text, walk_rep
 from ..insights import _cycles, _resolve_imports, _test_target
 from . import symbols as S
 
-INDEX_VERSION = 4  # bump whenever extraction changes, so cached entries are rebuilt
+INDEX_VERSION = 6  # bump whenever extraction changes, so cached entries are rebuilt
 SYMBOL_LANGS = {"python", "java", "kotlin", "scala", "groovy", "javascript", "typescript", "vue", "svelte", "go", "csharp", "ruby", "php", "rust",
                 "c", "cpp", "swift", "dart", "terraform", "sql", "shell", "markdown"}
 S.PATTERNS["markdown"] = [("section", re.compile(r"^(#{1,4})[ \t]+(.+?)[ \t]*#*$", re.M))]

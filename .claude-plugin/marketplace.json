@@ -11,8 +11,8 @@
     {
       "name": "system-knowledge-base",
       "source": "./plugins/system-knowledge-base",
-      "description": "Code-first knowledge base and context engineering toolkit for existing software estates (many repositories, Python, Airflow, AWS Terraform, plus SOPs, wiki and Jira): an analyst swarm builds a professional offline HTML knowledge base with lifecycles, risks, context map and cloud wiring; a context toolkit and MCP server give coding agents ranked maps, search, navigation, change impact, task packs and repository packs; and context engineering and agent skills cover context diagnosis, budgeting and compaction, memory, multi-agent briefs, tool design, evaluation, harnesses and improvement loops, instruction-surface security and project cost planning.",
-      "version": "2.1.0",
+      "description": "Code-first knowledge base and context engineering toolkit for existing software estates (many repositories, Python, Airflow, AWS Terraform, plus SOPs, wiki and Jira): an analyst swarm builds a professional offline HTML knowledge base with architecture views, a drill-down from systems to functions and table columns, a data dictionary, lifecycles mined from code, risks, context map and cloud wiring; ad-hoc topic and section deep-dives give product owners footprint and impact analysis; context given and lessons learned are saved and reused; the master branch is always the one analysed; a context toolkit and MCP server give coding agents ranked maps, search, navigation, change impact, task packs and repository packs; and context engineering and agent skills cover context diagnosis, budgeting and compaction, memory, multi-agent briefs, tool design, evaluation, harnesses and improvement loops, instruction-surface security and project cost planning.",
+      "version": "2.2.0",
       "category": "documentation",
       "keywords": [
         "knowledge-base",
@@ -20,6 +20,7 @@
         "reverse-engineering",
         "documentation",
         "product-owner",
+        "impact-analysis",
         "multi-repo",
         "airflow",
         "terraform",

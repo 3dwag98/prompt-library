@@ -16,6 +16,11 @@ KEYWORDS = {
     "class", "def", "async", "fn", "func", "match", "when", "using", "lock", "foreach", "synchronized", "require", "include", "echo", "list",
     "isset", "empty", "unset", "array", "defined", "until", "unless", "loop", "select", "where", "values", "exists", "begin", "end", "then",
 }
+# names a declaration pattern can never introduce (control flow); words such as list, values,
+# select or match are ordinary method names in most languages and stay
+DEF_STOP = {"if", "for", "while", "switch", "catch", "return", "function", "new", "else", "elif", "try", "with", "await", "typeof", "sizeof",
+            "super", "this", "self", "throw", "throws", "case", "do", "in", "not", "and", "or", "is", "import", "from", "class", "def", "async",
+            "fn", "func", "when", "using", "lock", "foreach", "synchronized", "until", "unless", "loop", "then"}
 BRACE_LANGS = {"java", "kotlin", "scala", "groovy", "javascript", "typescript", "go", "csharp", "rust", "php", "c", "cpp", "swift", "dart", "vue",
                "svelte", "terraform", "shell"}
 
@@ -34,7 +39,9 @@ PATTERNS = {
     "jvm": [
         ("class", re.compile(r"^[ \t]*(?:@[\w.]+(?:\([^)\n]*\))?[ \t]*)*" + _MOD + r"*(?:class|interface|enum|record|object|trait|struct|@interface)[ \t]+([A-Za-z_]\w*)", re.M)),
         ("method", re.compile(r"^[ \t]*" + _MOD + r"+(?:<[^>\n]+>[ \t]*)?[\w<>\[\],.? ]+?[ \t]+([A-Za-z_]\w*)[ \t]*\([^;{]*?\)[^;{]*\{", re.M)),
-        ("method", re.compile(r"^[ \t]+(?:<[^>\n]+>[ \t]*)?(?!return\b|new\b|else\b|throw\b)[A-Z][\w<>\[\],.?]*[ \t]+([a-z]\w*)[ \t]*\([^;{]*?\)[^;{]*\{", re.M)),
+        ("method", re.compile(r"^[ \t]+(?:<[^>\n]+>[ \t]*)?(?!return\b|new\b|else\b|throw\b)(?:[A-Z][\w<>\[\],.?]*|void|int|long|boolean|double|float|char|byte|short)[ \t]+([a-z]\w*)[ \t]*\([^;{]*?\)[^;{]*\{", re.M)),
+        # a method declared without a body (interface, abstract, repository query): ends at its ';'
+        ("decl", re.compile(r"^[ \t]+" + _MOD + r"*(?:<[^>\n]+>[ \t]*)?(?!return\b|new\b|throw\b)(?:[A-Z][\w<>\[\],.? ]*?|void|int|long|boolean|double|float|char|byte|short)[ \t]+([a-z]\w*)[ \t]*\([^;{=]*\)[ \t]*(?:throws[ \t]+[\w., ]+)?;", re.M)),
         ("function", re.compile(r"^[ \t]*" + _MOD + r"*fun[ \t]+(?:<[^>\n]+>[ \t]*)?(?:[\w.]+\.)?([A-Za-z_]\w*)[ \t]*\(", re.M)),
         ("function", re.compile(r"^[ \t]*" + _MOD + r"*def[ \t]+([A-Za-z_]\w*)", re.M)),
     ],
@@ -286,7 +293,7 @@ def _generic(path, text, lines, lang):
                 name, kind2 = m.group(2).strip('"`[]'), m.group(1).lower().split()[0]
             else:
                 name, kind2 = m.group(m.lastindex or 1), kind
-            if not name or name in KEYWORDS:
+            if not name or name in DEF_STOP:
                 continue
             pos = m.start()
             ln = _line_of(starts, pos + (len(m.group(0)) - len(m.group(0).lstrip("\n"))))
@@ -297,7 +304,11 @@ def _generic(path, text, lines, lang):
     for ln in sorted(found):
         name, kind, pos = found[ln]
         idx = ln - 1
-        if lang in INDENT_LANGS:
+        if kind == "decl":
+            kind = "method"
+            semi = text.find(";", pos)
+            end = _line_of(starts, semi) if semi >= 0 else ln
+        elif lang in INDENT_LANGS:
             end = _indent_end(lines, idx) + 1
         elif fam == "sql":
             semi = text.find(";", pos)
